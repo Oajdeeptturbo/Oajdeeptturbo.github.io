@@ -22,6 +22,7 @@
       </a>
 
       <nav class="nav-links" id="nav-links" aria-label="Primary navigation">
+        <a href="#downloader">YouTube Downloader</a>
         <a href="#features">Features</a>
         <a href="#workflow">How It Works</a>
         <a href="#faq">FAQ</a>
@@ -50,7 +51,7 @@
             Zero build tools, zero lock-in, and fast static hosting. Customize the copy, push to GitHub, and go live globally with HTTPS included.
           </p>
           <div class="hero-actions">
-            <a href="#contact" class="btn btn-primary">Request Early Access</a>
+            <a href="#downloader" class="btn btn-primary">YouTube Video Downloader</a>
             <a href="#features" class="btn btn-secondary">Explore Features</a>
           </div>
           <ul class="hero-metrics" aria-label="Key highlights">
@@ -85,6 +86,125 @@ jobs:
             <div class="preview-footer">
               <span>HTTPS enabled</span>
               <span>Custom domain ready</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-alt" id="downloader">
+      <div class="container">
+        <div class="section-header">
+          <p class="eyebrow">YouTube Video Downloader</p>
+          <h2>YT Unlocked — Powered by <code>yt-dlp</code> &amp; FFmpeg</h2>
+          <p class="section-sub">
+            Download videos in 720p–4K, extract MP3 audio, trim clips visually, or generate a ready-to-run <code>yt-dlp</code> command below.
+          </p>
+        </div>
+
+        <div class="downloader-grid">
+          <article class="card downloader-card">
+            <div class="dl-header">
+              <span class="badge badge-inline">Open Source · Beta</span>
+              <h3>Download YT Unlocked</h3>
+              <p>
+                Native desktop &amp; portable YouTube search, trim, and 4K downloader built with Python, PySide6, <code>yt-dlp</code>, and FFmpeg — no ads or tracking.
+              </p>
+            </div>
+
+            <ul class="dl-highlights">
+              <li><strong>Stream Modes:</strong> Video + Audio, Video Only, or Audio Only (MP3)</li>
+              <li><strong>Resolutions:</strong> 720p, 1080p, 2K (1440p), and 4K (2160p)</li>
+              <li><strong>Visual Trimmer:</strong> Start &amp; End timestamps synced with FFmpeg</li>
+              <li><strong>Cross-Platform:</strong> Standalone Windows <code>.exe</code> or portable <code>.py</code></li>
+            </ul>
+
+            <div class="dl-actions">
+              <a
+                href="https://github.com/Oajdeeptturbo/Youtube-Video-downloader-free-YtUnlocked/releases/download/main/YT.Unlocked.exe"
+                class="btn btn-primary"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                Download Windows (.exe)
+              </a>
+              <a
+                href="https://github.com/Oajdeeptturbo/Youtube-Video-downloader-free-YtUnlocked/releases/download/main/YT_Unlocked_Portable.py"
+                class="btn btn-secondary"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                Portable Python (.py)
+              </a>
+              <a
+                href="https://github.com/Oajdeeptturbo/Youtube-Video-downloader-free-YtUnlocked"
+                class="btn btn-secondary"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                View on GitHub
+              </a>
+            </div>
+          </article>
+
+          <div class="card ytdlp-builder" aria-label="Interactive yt-dlp command builder">
+            <div class="builder-head">
+              <h3>Interactive <code>yt-dlp</code> Command Builder</h3>
+              <p>Configure options below and copy the command to run in your local terminal (static GitHub Pages sites cannot execute binaries server-side).</p>
+            </div>
+
+            <div class="builder-form">
+              <div class="form-row">
+                <label for="yt-url">YouTube URL or Search Query</label>
+                <input
+                  type="text"
+                  id="yt-url"
+                  value="https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+                  placeholder="https://www.youtube.com/watch?v=... or ytsearch:query"
+                />
+              </div>
+
+              <div class="builder-row-2">
+                <div class="form-row">
+                  <label for="yt-mode">Stream Mode</label>
+                  <select id="yt-mode">
+                    <option value="video-audio" selected>Video + Audio (MP4)</option>
+                    <option value="audio-only">Audio Only (MP3)</option>
+                    <option value="video-only">Video Only (Silent)</option>
+                  </select>
+                </div>
+
+                <div class="form-row">
+                  <label for="yt-quality">Max Quality</label>
+                  <select id="yt-quality">
+                    <option value="2160">4K (2160p)</option>
+                    <option value="1440">2K (1440p)</option>
+                    <option value="1080" selected>1080p Full HD</option>
+                    <option value="720">720p HD</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="builder-row-2">
+                <div class="form-row">
+                  <label for="yt-start">Trim Start (optional)</label>
+                  <input type="text" id="yt-start" placeholder="00:00:15" />
+                </div>
+
+                <div class="form-row">
+                  <label for="yt-end">Trim End (optional)</label>
+                  <input type="text" id="yt-end" placeholder="00:01:30" />
+                </div>
+              </div>
+            </div>
+
+            <div class="command-box">
+              <div class="command-box-bar">
+                <span>Generated <code>yt-dlp</code> command</span>
+                <button type="button" class="btn btn-sm btn-primary" id="copy-ytdlp">Copy Command</button>
+              </div>
+              <pre class="code-preview"><code id="ytdlp-output"></code></pre>
+              <p class="form-status" id="copy-status" role="status" aria-live="polite"></p>
             </div>
           </div>
         </div>

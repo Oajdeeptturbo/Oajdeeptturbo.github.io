@@ -504,6 +504,7 @@ code {
 }
 
 .form-row input,
+.form-row select,
 .form-row textarea {
   width: 100%;
   padding: 0.72rem 0.85rem;
@@ -515,9 +516,82 @@ code {
 }
 
 .form-row input:focus,
+.form-row select:focus,
 .form-row textarea:focus {
   outline: 2px solid var(--primary);
   outline-offset: 1px;
+}
+
+/* YouTube Video Downloader & yt-dlp Builder */
+.downloader-grid {
+  display: grid;
+  grid-template-columns: 1fr 1.1fr;
+  gap: 1.5rem;
+  align-items: start;
+}
+
+.downloader-card,
+.ytdlp-builder {
+  display: grid;
+  gap: 1.2rem;
+}
+
+.badge-inline {
+  margin-bottom: 0.75rem;
+}
+
+.dl-highlights {
+  margin: 0;
+  padding-left: 1.15rem;
+  color: var(--text-muted);
+  display: grid;
+  gap: 0.5rem;
+  font-size: 0.94rem;
+}
+
+.dl-highlights strong {
+  color: var(--text);
+}
+
+.dl-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+
+.builder-head h3 {
+  margin: 0 0 0.4rem;
+}
+
+.builder-head p {
+  margin: 0;
+  font-size: 0.9rem;
+  color: var(--text-muted);
+}
+
+.builder-form {
+  display: grid;
+  gap: 0.9rem;
+}
+
+.builder-row-2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.85rem;
+}
+
+.command-box {
+  display: grid;
+  gap: 0.6rem;
+}
+
+.command-box-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+  font-size: 0.86rem;
+  color: var(--text-muted);
 }
 
 .form-status {
@@ -559,12 +633,19 @@ code {
   .hero-grid,
   .cta-box,
   .feature-grid,
-  .steps-grid {
+  .steps-grid,
+  .downloader-grid {
     grid-template-columns: 1fr;
   }
 
   .hero {
     padding: 3.5rem 0;
+  }
+}
+
+@media (max-width: 560px) {
+  .builder-row-2 {
+    grid-template-columns: 1fr;
   }
 }
 
