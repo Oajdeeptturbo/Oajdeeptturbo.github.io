@@ -48,7 +48,7 @@
   const copySiteBtn = document.getElementById("copy-site-url");
   const siteUrlLink = document.getElementById("site-url-link");
   copySiteBtn?.addEventListener("click", async () => {
-    const url = siteUrlLink?.getAttribute("href") || "https://oajdeeptturbo.github.io/singed-beet-oajdeept-turbo-nova-launcher/";
+    const url = siteUrlLink?.getAttribute("href") || "https://oajdeeptturbo.github.io/";
     try {
       await navigator.clipboard.writeText(url);
       copySiteBtn.textContent = "Copied!";
