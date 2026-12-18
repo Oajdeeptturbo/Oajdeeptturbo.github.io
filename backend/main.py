@@ -715,7 +715,7 @@ def _build_ffmpeg_args(
     end_sec: Optional[float],
     target_height: int,
 ) -> list[str]:
-    cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error"]
+    cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-threads", "1", "-filter_threads", "1"]
     if start_sec is not None:
         cmd.extend(["-ss", f"{start_sec:.3f}"])
     cmd.extend(["-i", str(src_path)])
@@ -727,25 +727,28 @@ def _build_ffmpeg_args(
         cmd.extend(["-vn", "-acodec", "libmp3lame", "-q:a", "2", str(dst_path)])
     elif operation == "mute":
         if start_sec is not None or end_sec is not None:
-            cmd.extend(["-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-movflags", "+faststart", str(dst_path)])
+            cmd.extend(["-an", "-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-x264-params", "threads=1:ref=1:bframes=0", "-crf", "23", "-movflags", "+faststart", str(dst_path)])
         else:
             cmd.extend(["-an", "-c:v", "copy", str(dst_path)])
     elif operation == "compress":
         cmd.extend([
             "-vf", f"scale=-2:'min(ih,{target_height})'",
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "28",
+            "-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency",
+            "-x264-params", "threads=1:ref=1:bframes=0", "-crf", "28",
             "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart",
             str(dst_path),
         ])
     elif operation == "convert-mp4":
         cmd.extend([
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+            "-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency",
+            "-x264-params", "threads=1:ref=1:bframes=0", "-crf", "23",
             "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart",
             str(dst_path),
         ])
     else:  # trim
         cmd.extend([
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+            "-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency",
+            "-x264-params", "threads=1:ref=1:bframes=0", "-crf", "23",
             "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart",
             str(dst_path),
         ])
@@ -857,13 +860,19 @@ def _execute_upscale_job(
             f"pad=ceil(iw/2)*2:ceil(ih/2)*2,"
             f"{unsharp_filter}"
         )
-        cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", str(src_path), "-vf", vf]
+        cmd = [
+            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+            "-threads", "1", "-filter_threads", "1", "-filter_complex_threads", "1",
+            "-i", str(src_path), "-vf", vf,
+        ]
         if is_image:
             cmd.extend(["-frames:v", "1", str(dst_path)])
         else:
             cmd.extend([
-                "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
-                "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart",
+                "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
+                "-x264-params", "threads=1:rc-lookahead=0:ref=1:bframes=0",
+                "-crf", "22", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart",
                 str(dst_path),
             ])
 
