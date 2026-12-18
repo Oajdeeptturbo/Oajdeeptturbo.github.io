@@ -401,27 +401,6 @@ def _ai_upscale_pil_image(
     return result
 
 
-def _probe_video_duration(src_path: Path) -> Optional[float]:
-    if shutil.which("ffprobe") is None:
-        return None
-    proc = subprocess.run(
-        [
-            "ffprobe", "-v", "error", "-show_entries", "format=duration",
-            "-of", "default=noprint_wrappers=1:nokey=1", str(src_path),
-        ],
-        capture_output=True,
-        text=True,
-        timeout=15,
-        check=False,
-    )
-    if proc.returncode != 0:
-        return None
-    try:
-        return float(proc.stdout.strip())
-    except ValueError:
-        return None
-
-
 def _detect_js_runtimes() -> dict[str, dict[str, str]]:
     runtimes: dict[str, dict[str, str]] = {}
     for name in ("deno", "node", "bun"):
@@ -867,59 +846,9 @@ def _execute_upscale_job(
         if not _ffmpeg_available():
             raise RuntimeError("FFmpeg is not installed on the backend server.")
 
-        duration = None if is_image else _probe_video_duration(src_path)
-        if not is_image and use_ai and duration is not None and duration <= 6.0:
-            from PIL import Image  # noqa: PLC0415
-
-            frames_in = job_dir / "frames_in"
-            frames_out = job_dir / "frames_out"
-            frames_in.mkdir(exist_ok=True)
-            frames_out.mkdir(exist_ok=True)
-            _update_job(
-                job_id,
-                status="processing",
-                percent=15.0,
-                filename=dst_path.name,
-                method="Real-ESRGAN x4v3 AI (Frame-by-Frame)",
-            )
-            extract = subprocess.run(
-                ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", str(src_path), "-vf", "fps=15", str(frames_in / "f_%05d.png")],
-                capture_output=True,
-                text=True,
-                timeout=120,
-                check=False,
-            )
-            frame_files = sorted(frames_in.glob("f_*.png"))
-            if extract.returncode == 0 and 0 < len(frame_files) <= 100:
-                for idx, fp in enumerate(frame_files, start=1):
-                    with Image.open(fp) as im:
-                        out_im = _ai_upscale_pil_image(im, max_w, max_h)
-                        out_im.save(frames_out / fp.name, format="PNG")
-                    _update_job(job_id, percent=round(15.0 + (idx / len(frame_files)) * 75.0, 1))
-                encode = subprocess.run(
-                    [
-                        "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
-                        "-framerate", "15", "-i", str(frames_out / "f_%05d.png"),
-                        "-i", str(src_path), "-map", "0:v:0", "-map", "1:a?",
-                        "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
-                        "-c:a", "aac", "-b:a", "160k", "-shortest", "-movflags", "+faststart",
-                        str(dst_path),
-                    ],
-                    capture_output=True,
-                    text=True,
-                    timeout=180,
-                    check=False,
-                )
-                shutil.rmtree(frames_in, ignore_errors=True)
-                shutil.rmtree(frames_out, ignore_errors=True)
-                if encode.returncode == 0 and dst_path.is_file():
-                    src_path.unlink(missing_ok=True)
-                    _mark_completed(job_id, dst_path)
-                    return
-
-        method_label = "FFmpeg 4K Lanczos"
+        method_label = "FFmpeg 4K Lanczos (Detail Enhance)"
         if not is_image and use_ai:
-            method_label = "FFmpeg 4K Lanczos (clip >6s; use Mode 2 on your GPU for full AI video)"
+            method_label = "FFmpeg 4K Lanczos (uses Real-ESRGAN AI for images; Mode 2 GPU for video)"
 
         _update_job(job_id, status="processing", percent=40.0, filename=dst_path.name, method=method_label)
         unsharp_filter = UPSCALE_SHARPEN[sharpen]

@@ -957,7 +957,7 @@
     if (upscaleModeDesc) {
       upscaleModeDesc.textContent = isLocal
         ? "Runs Real-ESRGAN x4v3 AI (WebGPU/WASM) and WebGL2 GPU shaders right inside your browser—nothing to install on any OS."
-        : "Uploads media to Render (max 100 MB) and runs tiled Real-ESRGAN x4v3 AI (images & short clips ≤6s; FFmpeg 4K for longer videos).";
+        : "Uploads media to Render (max 100 MB) and runs tiled Real-ESRGAN x4v3 AI for images or FFmpeg 4K Lanczos for videos.";
     }
   });
 
