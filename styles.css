@@ -935,6 +935,19 @@ code {
   color: var(--text-muted);
 }
 
+.ai-output-box {
+  min-height: 150px;
+  max-height: 320px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.builder-form {
+  display: grid;
+  gap: 0.9rem;
+}
+
 .form-status {
   margin: 0;
   font-size: 0.9rem;

@@ -81,31 +81,7 @@
     });
   });
 
-  // Client-side contact form validation
-  const contactForm = document.getElementById("contact-form");
-  const formStatus = document.getElementById("form-status");
-
-  contactForm?.addEventListener("submit", (event) => {
-    event.preventDefault();
-    if (!formStatus) return;
-
-    const nameInput = document.getElementById("name");
-    const emailInput = document.getElementById("email");
-    const name = nameInput?.value.trim() ?? "";
-    const email = emailInput?.value.trim() ?? "";
-
-    if (!name || !email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      formStatus.textContent = "Please enter your name and a valid email address.";
-      formStatus.className = "form-status error";
-      return;
-    }
-
-    formStatus.textContent = `Thanks, ${name}! Your demo waitlist entry was validated locally.`;
-    formStatus.className = "form-status success";
-    contactForm.reset();
-  });
-
-  // YT Unlocked Web Studio (24/7 Google Cloud FastAPI + yt-dlp + FFmpeg backend)
+  // Shared backend state & helpers
   const engineDot = document.getElementById("engine-dot");
   const engineTitle = document.getElementById("engine-status-title");
   const engineSub = document.getElementById("engine-status-sub");
@@ -130,6 +106,7 @@
   const ytEndInput = document.getElementById("yt-end");
 
   const downloadBtn = document.getElementById("yt-download-btn");
+  const thumbBtn = document.getElementById("yt-thumb-btn");
   const cancelBtn = document.getElementById("yt-cancel-btn");
   const saveLink = document.getElementById("dl-save-link");
   const progressWrap = document.getElementById("dl-progress-wrap");
@@ -143,14 +120,50 @@
   const copyBtn = document.getElementById("copy-ytdlp");
   const copyStatus = document.getElementById("copy-status");
 
+  // FFmpeg Studio elements
+  const mediaForm = document.getElementById("media-form");
+  const mediaFileInput = document.getElementById("media-file-input");
+  const mediaOpChips = document.getElementById("media-op-chips");
+  const mediaStartInput = document.getElementById("media-start");
+  const mediaEndInput = document.getElementById("media-end");
+  const mediaHeightSelect = document.getElementById("media-height");
+  const mediaProcessBtn = document.getElementById("media-process-btn");
+  const mediaSaveLink = document.getElementById("media-save-link");
+  const mediaProgressWrap = document.getElementById("media-progress-wrap");
+  const mediaProgressStatus = document.getElementById("media-progress-status");
+  const mediaProgressPct = document.getElementById("media-progress-pct");
+  const mediaProgressFill = document.getElementById("media-progress-fill");
+  const mediaStatus = document.getElementById("media-status");
+
+  // AI Creator elements
+  const aiForm = document.getElementById("ai-form");
+  const aiTopicInput = document.getElementById("ai-topic");
+  const aiUseSelectedBtn = document.getElementById("ai-use-selected");
+  const aiModeSelect = document.getElementById("ai-mode");
+  const aiToneInput = document.getElementById("ai-tone");
+  const aiGenerateBtn = document.getElementById("ai-generate-btn");
+  const aiCopyBtn = document.getElementById("ai-copy-btn");
+  const aiOutput = document.getElementById("ai-output");
+  const aiStatus = document.getElementById("ai-status");
+
+  // Contact / Waitlist elements
+  const contactForm = document.getElementById("contact-form");
+  const contactSubmitBtn = document.getElementById("contact-submit-btn");
+  const formStatus = document.getElementById("form-status");
+  const waitlistBadge = document.getElementById("waitlist-badge");
+
   const state = {
     engineOnline: false,
+    aiConfigured: false,
+    maxUploadMb: 100,
     streamMode: "Video + Audio",
     quality: "1080p",
+    mediaOp: "trim",
     results: [],
     selected: null,
     activeJobId: null,
     pollTimer: null,
+    mediaPollTimer: null,
   };
 
   if (engineUrlInput) {
@@ -158,17 +171,13 @@
     engineUrlInput.value = CLOUD_BACKEND_URL || stored;
   }
 
-  const getEngineUrl = () => {
-    const raw = (engineUrlInput?.value.trim() || CLOUD_BACKEND_URL || "").replace(/\/+$/, "");
-    return raw;
-  };
+  const getEngineUrl = () => (engineUrlInput?.value.trim() || CLOUD_BACKEND_URL || "").replace(/\/+$/, "");
 
   const isAllowedBackendUrl = (url) => {
     if (!url) return false;
     try {
       const parsed = new URL(url);
       if (parsed.protocol === "https:") return true;
-      // Allow plain HTTP only for local dev testing on loopback.
       const isLoopback = parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost";
       return parsed.protocol === "http:" && isLoopback;
     } catch {
@@ -176,10 +185,21 @@
     }
   };
 
-  const setSearchMessage = (text, kind = "") => {
-    if (!searchStatus) return;
-    searchStatus.textContent = text;
-    searchStatus.className = kind ? `form-status search-status ${kind}` : "form-status search-status";
+  const setStatus = (el, text, kind = "", baseClass = "form-status") => {
+    if (!el) return;
+    el.textContent = text;
+    el.className = kind ? `${baseClass} ${kind}` : baseClass;
+  };
+
+  const setSearchMessage = (text, kind = "") => setStatus(searchStatus, text, kind, "form-status search-status");
+
+  const readErrorDetail = async (resp, fallbackText) => {
+    try {
+      const data = await resp.json();
+      return data.detail || data.error || fallbackText;
+    } catch {
+      return fallbackText;
+    }
   };
 
   const extractYoutubeId = (text) => {
@@ -246,6 +266,18 @@
     return cmd;
   };
 
+  const updateThumbLink = (video) => {
+    if (!thumbBtn) return;
+    const vid = video?.video_id || extractYoutubeId(video?.url || "");
+    const base = getEngineUrl();
+    if (vid && base && isAllowedBackendUrl(base)) {
+      thumbBtn.href = `${base}/api/thumbnail/${vid}`;
+      thumbBtn.hidden = false;
+    } else {
+      thumbBtn.hidden = true;
+    }
+  };
+
   const selectVideo = (video) => {
     state.selected = video;
     if (selectedTitle) selectedTitle.textContent = video.title || "Selected Video";
@@ -266,6 +298,7 @@
       selectedLink.href = video.url;
       selectedLink.hidden = !video.url;
     }
+    updateThumbLink(video);
 
     resultsList?.querySelectorAll(".result-card").forEach((card) => {
       card.classList.toggle("selected", card.dataset.url === video.url);
@@ -327,6 +360,21 @@
     });
   };
 
+  const refreshStats = async () => {
+    const base = getEngineUrl();
+    if (!state.engineOnline || !base) return;
+    try {
+      const resp = await fetch(`${base}/api/stats`);
+      if (!resp.ok) return;
+      const data = await resp.json();
+      if (waitlistBadge && typeof data.waitlist_count === "number") {
+        waitlistBadge.textContent = `Submissions stored on Render: ${data.waitlist_count}`;
+      }
+    } catch {
+      // Optional stats call
+    }
+  };
+
   const checkEngine = async (saveIfManual = false) => {
     const base = getEngineUrl();
     if (!base) {
@@ -365,41 +413,37 @@
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const data = await resp.json();
       state.engineOnline = Boolean(data.ok);
+      state.aiConfigured = Boolean(data.ai_configured);
+      state.maxUploadMb = Number(data.max_upload_mb || 100);
       if (engineDot) engineDot.className = "engine-dot online";
       if (engineTitle) engineTitle.textContent = "Render Cloud Backend Connected";
       if (engineSub) {
         const ff = data.ffmpeg_available ? "FFmpeg ready" : "FFmpeg missing";
-        const cap = data.max_filesize_mb ? `Max ${data.max_filesize_mb} MB` : "";
+        const ai = data.ai_configured ? "Gemini AI ready" : "Gemini key unset";
         engineSub.textContent = [
           `yt-dlp ${data.yt_dlp_version || ""}`.trim(),
           ff,
-          cap,
+          ai,
           base,
         ]
           .filter(Boolean)
           .join(" · ");
       }
+      if (state.selected) updateThumbLink(state.selected);
+      refreshStats();
     } catch {
       state.engineOnline = false;
       if (engineDot) engineDot.className = "engine-dot offline";
       if (engineTitle) engineTitle.textContent = "Render Backend Unreachable";
       if (engineSub) {
-        engineSub.textContent = `Could not reach ${base}/api/health. Verify the Render service is running or try Connect again.`;
+        engineSub.textContent = `Could not reach ${base}/api/health. Verify the Render service is running or click Connect.`;
       }
     }
   };
 
   reconnectBtn?.addEventListener("click", () => checkEngine(true));
 
-  const readErrorDetail = async (resp, fallbackText) => {
-    try {
-      const data = await resp.json();
-      return data.detail || data.error || fallbackText;
-    } catch {
-      return fallbackText;
-    }
-  };
-
+  // YouTube Search & Downloader
   searchForm?.addEventListener("submit", async (event) => {
     event.preventDefault();
     const query = searchInput?.value.trim() || "";
@@ -421,7 +465,7 @@
           video_id: vid,
           title: `YouTube Video (${vid})`,
           url: `https://www.youtube.com/watch?v=${vid}`,
-          channel: "Direct URL (cloud backend offline)",
+          channel: "Direct URL (backend offline)",
           duration_text: "Ready for CLI",
           view_count_text: "",
           thumbnail_url: `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`,
@@ -430,12 +474,12 @@
         renderResults(state.results);
         selectVideo(directItem);
         setSearchMessage(
-          "Video URL loaded. Connect your Render HTTPS backend above for live downloads, or copy the CLI command below.",
+          "Video URL loaded. Reconnect Render above or copy the yt-dlp command below.",
           "success"
         );
       } else {
         setSearchMessage(
-          "Render backend is not connected yet. Connect your https://*.onrender.com URL above, or copy the CLI command below.",
+          "Render backend is not connected yet. Click Connect above or copy the CLI command below.",
           "error"
         );
       }
@@ -459,7 +503,10 @@
       renderResults(state.results);
       if (state.results.length > 0) {
         selectVideo(state.results[0]);
-        setSearchMessage(`Found ${state.results.length} videos. Select a card and press Download Selected.`, "success");
+        setSearchMessage(
+          `Found ${state.results.length} videos. Download HD Thumbnail, generate AI titles, or copy the yt-dlp command.`,
+          "success"
+        );
       } else {
         setSearchMessage("No results found.", "error");
       }
@@ -528,10 +575,7 @@
     }
 
     if (!state.engineOnline) {
-      setSearchMessage(
-        "Connect your Render HTTPS backend above to download in-browser, or use YT Unlocked / the CLI command.",
-        "error"
-      );
+      setSearchMessage("Connect your Render HTTPS backend above first, or use YT Unlocked.", "error");
       return;
     }
 
@@ -542,7 +586,7 @@
     if (downloadBtn) downloadBtn.disabled = true;
     if (progressFill) progressFill.style.width = "0%";
     if (progressPct) progressPct.textContent = "0%";
-    if (progressStatus) progressStatus.textContent = "Starting yt-dlp on Render backend...";
+    if (progressStatus) progressStatus.textContent = "Starting yt-dlp on Render...";
 
     try {
       const resp = await fetch(`${getEngineUrl()}/api/download`, {
@@ -587,7 +631,7 @@
               saveLink.hidden = false;
               saveLink.click();
             }
-            setSearchMessage("Processing complete! Downloading file (or click Save File anytime within 15 min).", "success");
+            setSearchMessage("Processing complete! Downloading file.", "success");
           } else if (job.status === "error" || job.status === "cancelled") {
             stopPolling();
             if (downloadBtn) downloadBtn.disabled = false;
@@ -614,7 +658,7 @@
       await fetch(`${getEngineUrl()}/api/cancel/${state.activeJobId}`, { method: "POST" });
       if (progressStatus) progressStatus.textContent = "Cancelling...";
     } catch {
-      // Ignore cancel network errors
+      // Ignore cancel errors
     }
   });
 
@@ -624,11 +668,245 @@
 
     try {
       await navigator.clipboard.writeText(command);
-      copyStatus.textContent = "Copied yt-dlp command to clipboard.";
-      copyStatus.className = "form-status success";
+      setStatus(copyStatus, "Copied yt-dlp command to clipboard.", "success");
     } catch {
-      copyStatus.textContent = "Clipboard access was blocked; copy the command directly from the box.";
-      copyStatus.className = "form-status error";
+      setStatus(copyStatus, "Clipboard access was blocked; copy the command directly from the box.", "error");
+    }
+  });
+
+  // Render FFmpeg Media Studio
+  mediaOpChips?.addEventListener("click", (event) => {
+    const btn = event.target.closest("button[data-op]");
+    if (!btn) return;
+    state.mediaOp = btn.dataset.op || "trim";
+    mediaOpChips.querySelectorAll(".chip").forEach((c) => c.classList.toggle("active", c === btn));
+    if (mediaHeightSelect) {
+      mediaHeightSelect.disabled = state.mediaOp !== "compress";
+    }
+  });
+  if (mediaHeightSelect) {
+    mediaHeightSelect.disabled = state.mediaOp !== "compress";
+  }
+
+  mediaForm?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const file = mediaFileInput?.files?.[0];
+    if (!file) {
+      setStatus(mediaStatus, "Please choose a video or audio file first.", "error");
+      return;
+    }
+
+    if (file.size > state.maxUploadMb * 1024 * 1024) {
+      setStatus(mediaStatus, `File is too large. Maximum allowed upload is ${state.maxUploadMb} MB.`, "error");
+      return;
+    }
+
+    const trimStart = mediaStartInput?.value.trim() || "";
+    const trimEnd = mediaEndInput?.value.trim() || "";
+    if (trimStart || trimEnd) {
+      const s = trimStart ? parseTimestampSec(trimStart) : 0;
+      const e = trimEnd ? parseTimestampSec(trimEnd) : null;
+      if (Number.isNaN(s) || (trimEnd && (e === null || Number.isNaN(e)))) {
+        setStatus(mediaStatus, "Invalid trim timestamp. Use SS, MM:SS, or HH:MM:SS.", "error");
+        return;
+      }
+      if (s !== null && e !== null && e <= s) {
+        setStatus(mediaStatus, "Trim End must be greater than Trim Start.", "error");
+        return;
+      }
+    }
+    if (state.mediaOp === "trim" && !trimStart && !trimEnd) {
+      setStatus(mediaStatus, "Enter Trim Start and/or Trim End when using Trim Clip.", "error");
+      return;
+    }
+
+    if (!state.engineOnline) {
+      await checkEngine();
+    }
+    if (!state.engineOnline) {
+      setStatus(mediaStatus, "Render backend is unreachable. Click Connect above and try again.", "error");
+      return;
+    }
+
+    if (state.mediaPollTimer) {
+      clearInterval(state.mediaPollTimer);
+      state.mediaPollTimer = null;
+    }
+    if (mediaSaveLink) mediaSaveLink.hidden = true;
+    if (mediaProgressWrap) mediaProgressWrap.hidden = false;
+    if (mediaProcessBtn) mediaProcessBtn.disabled = true;
+    if (mediaProgressFill) mediaProgressFill.style.width = "20%";
+    if (mediaProgressPct) mediaProgressPct.textContent = "20%";
+    if (mediaProgressStatus) mediaProgressStatus.textContent = "Uploading to Render...";
+    setStatus(mediaStatus, "Uploading file to Render FFmpeg server...");
+
+    try {
+      const formData = new FormData();
+      formData.append("file", file);
+      formData.append("operation", state.mediaOp);
+      formData.append("trim_start", trimStart);
+      formData.append("trim_end", trimEnd);
+      formData.append("target_height", mediaHeightSelect?.value || "720");
+
+      const resp = await fetch(`${getEngineUrl()}/api/media/process`, {
+        method: "POST",
+        body: formData,
+      });
+      if (!resp.ok) {
+        throw new Error(await readErrorDetail(resp, `Processing failed (HTTP ${resp.status}).`));
+      }
+      const { job_id: jobId } = await resp.json();
+
+      state.mediaPollTimer = setInterval(async () => {
+        try {
+          const jobResp = await fetch(`${getEngineUrl()}/api/jobs/${jobId}`);
+          if (!jobResp.ok) {
+            throw new Error(await readErrorDetail(jobResp, `Status error (HTTP ${jobResp.status}).`));
+          }
+          const job = await jobResp.json();
+          const pct = Math.max(20, Math.min(100, Number(job.percent || 45)));
+          if (mediaProgressFill) mediaProgressFill.style.width = `${pct}%`;
+          if (mediaProgressPct) mediaProgressPct.textContent = `${pct.toFixed(0)}%`;
+          if (mediaProgressStatus) mediaProgressStatus.textContent = `FFmpeg: ${job.status}`;
+
+          if (job.status === "completed") {
+            clearInterval(state.mediaPollTimer);
+            state.mediaPollTimer = null;
+            if (mediaProcessBtn) mediaProcessBtn.disabled = false;
+            if (mediaProgressStatus) mediaProgressStatus.textContent = `Ready: ${job.filename}`;
+            if (mediaSaveLink) {
+              mediaSaveLink.href = `${getEngineUrl()}/api/file/${jobId}`;
+              mediaSaveLink.hidden = false;
+              mediaSaveLink.click();
+            }
+            setStatus(mediaStatus, "FFmpeg processing complete! Click Download Processed File if it did not auto-save.", "success");
+          } else if (job.status === "error" || job.status === "cancelled") {
+            clearInterval(state.mediaPollTimer);
+            state.mediaPollTimer = null;
+            if (mediaProcessBtn) mediaProcessBtn.disabled = false;
+            setStatus(mediaStatus, job.error || "FFmpeg processing failed.", "error");
+          }
+        } catch (pollErr) {
+          clearInterval(state.mediaPollTimer);
+          state.mediaPollTimer = null;
+          if (mediaProcessBtn) mediaProcessBtn.disabled = false;
+          setStatus(mediaStatus, `Status error: ${pollErr.message}`, "error");
+        }
+      }, 700);
+    } catch (err) {
+      if (mediaProcessBtn) mediaProcessBtn.disabled = false;
+      setStatus(mediaStatus, `FFmpeg Studio error: ${err.message}`, "error");
+    }
+  });
+
+  // AI Creator Assistant (Gemini on Render)
+  aiUseSelectedBtn?.addEventListener("click", () => {
+    if (state.selected?.title && aiTopicInput) {
+      aiTopicInput.value = state.selected.title;
+      setStatus(aiStatus, "Loaded selected video title.", "success");
+    } else {
+      setStatus(aiStatus, "Search and select a video above first, or type any topic.", "error");
+    }
+  });
+
+  aiForm?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const topic = aiTopicInput?.value.trim() || "";
+    if (topic.length < 2) {
+      setStatus(aiStatus, "Enter a video topic or title first.", "error");
+      return;
+    }
+
+    if (!state.engineOnline) {
+      await checkEngine();
+    }
+    if (!state.engineOnline) {
+      setStatus(aiStatus, "Render backend is unreachable. Click Connect above first.", "error");
+      return;
+    }
+
+    if (aiGenerateBtn) aiGenerateBtn.disabled = true;
+    setStatus(aiStatus, "Generating with Gemini on Render...");
+
+    try {
+      const resp = await fetch(`${getEngineUrl()}/api/ai/generate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          topic,
+          mode: aiModeSelect?.value || "titles-tags",
+          tone: aiToneInput?.value.trim() || "Clear & Engaging",
+        }),
+      });
+      if (!resp.ok) {
+        throw new Error(await readErrorDetail(resp, `AI request failed (HTTP ${resp.status}).`));
+      }
+      const data = await resp.json();
+      if (aiOutput) aiOutput.textContent = data.output || "";
+      setStatus(aiStatus, `Generated using ${data.model || "Gemini"}.`, "success");
+    } catch (err) {
+      setStatus(aiStatus, err.message, "error");
+    } finally {
+      if (aiGenerateBtn) aiGenerateBtn.disabled = false;
+    }
+  });
+
+  aiCopyBtn?.addEventListener("click", async () => {
+    const text = aiOutput?.textContent?.trim() || "";
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      setStatus(aiStatus, "Copied AI output to clipboard.", "success");
+    } catch {
+      setStatus(aiStatus, "Clipboard access blocked; copy manually from the box.", "error");
+    }
+  });
+
+  // Working Waitlist / Contact Form via Render
+  contactForm?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const nameInput = document.getElementById("name");
+    const emailInput = document.getElementById("email");
+    const messageInput = document.getElementById("message");
+    const name = nameInput?.value.trim() ?? "";
+    const email = emailInput?.value.trim() ?? "";
+    const message = messageInput?.value.trim() ?? "";
+
+    if (!name || !email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      setStatus(formStatus, "Please enter your name and a valid email address.", "error");
+      return;
+    }
+
+    if (!state.engineOnline) {
+      await checkEngine();
+    }
+    if (!state.engineOnline) {
+      setStatus(formStatus, "Render backend is waking up or offline. Click Connect above and submit again.", "error");
+      return;
+    }
+
+    if (contactSubmitBtn) contactSubmitBtn.disabled = true;
+    setStatus(formStatus, "Submitting to Render backend...");
+
+    try {
+      const resp = await fetch(`${getEngineUrl()}/api/contact`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, email, message }),
+      });
+      if (!resp.ok) {
+        throw new Error(await readErrorDetail(resp, `Submission failed (HTTP ${resp.status}).`));
+      }
+      const data = await resp.json();
+      setStatus(formStatus, data.message || `Thanks, ${name}! Submitted.`, "success");
+      if (waitlistBadge && typeof data.waitlist_count === "number") {
+        waitlistBadge.textContent = `Submissions stored on Render: ${data.waitlist_count}`;
+      }
+      contactForm.reset();
+    } catch (err) {
+      setStatus(formStatus, err.message, "error");
+    } finally {
+      if (contactSubmitBtn) contactSubmitBtn.disabled = false;
     }
   });
 

@@ -22,10 +22,10 @@
       </a>
 
       <nav class="nav-links" id="nav-links" aria-label="Primary navigation">
-        <a href="#downloader">YouTube Downloader</a>
+        <a href="#downloader">YouTube Search</a>
+        <a href="#media-studio">FFmpeg Studio</a>
+        <a href="#ai-tools">AI Tools</a>
         <a href="#features">Features</a>
-        <a href="#workflow">How It Works</a>
-        <a href="#faq">FAQ</a>
         <a href="#contact">Get Started</a>
       </nav>
 
@@ -241,6 +241,7 @@ jobs:
 
             <div class="dl-action-row">
               <button type="button" class="btn btn-primary" id="yt-download-btn">Download Selected</button>
+              <a href="#" class="btn btn-secondary" id="yt-thumb-btn" hidden download>Download HD Thumbnail</a>
               <button type="button" class="btn btn-secondary" id="yt-cancel-btn" hidden>Cancel</button>
               <a href="#" class="btn btn-primary" id="dl-save-link" hidden download>Save File</a>
             </div>
@@ -267,6 +268,118 @@ jobs:
               <pre class="code-preview"><code id="ytdlp-output"></code></pre>
               <p class="form-status" id="copy-status" role="status" aria-live="polite"></p>
             </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="media-studio">
+      <div class="container">
+        <div class="section-header">
+          <p class="eyebrow">Render Cloud FFmpeg Studio</p>
+          <h2>Trim, Extract MP3, Compress &amp; Convert Any Media</h2>
+          <p class="section-sub">
+            Upload a video or audio file (up to <code>100 MB</code>) and process it directly on your Render <code>FFmpeg</code> server from any phone or computer.
+          </p>
+        </div>
+
+        <div class="studio-grid">
+          <form class="card inspector-panel" id="media-form">
+            <div class="form-row">
+              <label for="media-file-input">Choose Video or Audio File</label>
+              <input type="file" id="media-file-input" accept="video/*,audio/*,.mkv,.mov,.webm,.mp4,.mp3,.wav,.m4a" required />
+            </div>
+
+            <div class="chip-section">
+              <span class="chip-label">FFmpeg Operation</span>
+              <div class="chip-group" id="media-op-chips" role="radiogroup" aria-label="FFmpeg Operation">
+                <button type="button" class="chip active" data-op="trim">Trim Clip</button>
+                <button type="button" class="chip" data-op="extract-mp3">Extract MP3</button>
+                <button type="button" class="chip" data-op="compress">Compress Video</button>
+                <button type="button" class="chip" data-op="mute">Mute Audio</button>
+                <button type="button" class="chip" data-op="convert-mp4">Convert to MP4</button>
+              </div>
+            </div>
+
+            <div class="builder-row-2">
+              <div class="form-row">
+                <label for="media-start">Trim Start (optional)</label>
+                <input type="text" id="media-start" placeholder="00:00:05" />
+              </div>
+              <div class="form-row">
+                <label for="media-end">Trim End (optional)</label>
+                <input type="text" id="media-end" placeholder="00:00:25" />
+              </div>
+            </div>
+
+            <div class="form-row">
+              <label for="media-height">Max Resolution (for Compress mode)</label>
+              <select id="media-height">
+                <option value="720" selected>720p HD (Recommended)</option>
+                <option value="1080">1080p Full HD</option>
+                <option value="480">480p Compact</option>
+              </select>
+            </div>
+
+            <div class="dl-action-row">
+              <button type="submit" class="btn btn-primary" id="media-process-btn">Process on Render</button>
+              <a href="#" class="btn btn-primary" id="media-save-link" hidden download>Download Processed File</a>
+            </div>
+
+            <div class="progress-card" id="media-progress-wrap" hidden>
+              <div class="progress-top">
+                <span id="media-progress-status">Uploading...</span>
+                <strong id="media-progress-pct">0%</strong>
+              </div>
+              <div class="progress-track">
+                <div class="progress-fill" id="media-progress-fill" style="width: 0%"></div>
+              </div>
+            </div>
+            <p class="form-status" id="media-status" role="status" aria-live="polite"></p>
+          </form>
+
+          <div class="card inspector-panel" id="ai-tools">
+            <div class="panel-head">
+              <div>
+                <p class="eyebrow">AI Creator Studio</p>
+                <h3>Gemini Creator Assistant</h3>
+              </div>
+              <button type="button" class="btn btn-sm btn-secondary" id="ai-use-selected">Use Selected Video</button>
+            </div>
+            <p class="engine-sub">
+              Powered securely via Render (your Gemini API key never touches GitHub). Generate titles, SEO tags, chapters, or hooks.
+            </p>
+
+            <form class="builder-form" id="ai-form">
+              <div class="form-row">
+                <label for="ai-topic">Video Topic or Title</label>
+                <input type="text" id="ai-topic" placeholder="e.g., How to build a fast Python downloader with PySide6" required />
+              </div>
+
+              <div class="builder-row-2">
+                <div class="form-row">
+                  <label for="ai-mode">Output Type</label>
+                  <select id="ai-mode">
+                    <option value="titles-tags" selected>YouTube Titles &amp; Tags</option>
+                    <option value="description-chapters">Description &amp; Chapters</option>
+                    <option value="hook-outline">15s Hook &amp; Script Outline</option>
+                  </select>
+                </div>
+
+                <div class="form-row">
+                  <label for="ai-tone">Tone</label>
+                  <input type="text" id="ai-tone" value="Clear &amp; Engaging" placeholder="Clear & Engaging" />
+                </div>
+              </div>
+
+              <div class="dl-action-row">
+                <button type="submit" class="btn btn-primary" id="ai-generate-btn">Generate with Gemini</button>
+                <button type="button" class="btn btn-secondary" id="ai-copy-btn">Copy Result</button>
+              </div>
+            </form>
+
+            <pre class="code-preview ai-output-box"><code id="ai-output">Your generated titles, tags, chapters, or hook will appear here.</code></pre>
+            <p class="form-status" id="ai-status" role="status" aria-live="polite"></p>
           </div>
         </div>
       </div>
@@ -388,7 +501,8 @@ jobs:
         <div>
           <p class="eyebrow">Get Started</p>
           <h2>Ready to launch your project?</h2>
-          <p class="section-sub">Try out the interactive waitlist form below (validated locally in JavaScript).</p>
+          <p class="section-sub">Submit the waitlist / feedback form below — saved live on your Render backend.</p>
+          <p class="panel-hint" id="waitlist-badge"></p>
         </div>
 
         <form class="contact-form" id="contact-form" novalidate>
@@ -404,7 +518,7 @@ jobs:
             <label for="message">What are you building?</label>
             <textarea id="message" name="message" rows="3" placeholder="Tell visitors about your product or project..."></textarea>
           </div>
-          <button type="submit" class="btn btn-primary btn-full">Join Waitlist</button>
+          <button type="submit" class="btn btn-primary btn-full" id="contact-submit-btn">Join Waitlist</button>
           <p class="form-status" id="form-status" role="status" aria-live="polite"></p>
         </form>
       </div>

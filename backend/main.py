@@ -1,6 +1,6 @@
-"""24/7 FastAPI backend for NovaLaunch / YT Unlocked on Google Compute Engine.
+"""24/7 FastAPI cloud backend for NovaLaunch / YT Unlocked on Render & Linux.
 
-Runs continuously under systemd; yt-dlp and FFmpeg execute only on user requests.
+Runs continuously; yt-dlp, FFmpeg, and Gemini API execute only on user requests.
 """
 
 from __future__ import annotations
@@ -10,6 +10,7 @@ from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 import ipaddress
+import json
 import logging
 import mimetypes
 import os
@@ -17,15 +18,17 @@ from pathlib import Path
 import re
 import shutil
 import socket
+import subprocess
 import threading
 import time
 from typing import Any, Optional
 from urllib.parse import urlparse
 import uuid
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
+import httpx
 from pydantic import BaseModel, Field
 import yt_dlp
 
@@ -53,10 +56,7 @@ def _env_bool(name: str, default: bool = False) -> bool:
 
 ALLOWED_ORIGINS = [
     origin.strip().rstrip("/")
-    for origin in os.getenv(
-        "ALLOWED_ORIGINS",
-        "https://oajdeeptturbo.github.io",
-    ).split(",")
+    for origin in os.getenv("ALLOWED_ORIGINS", "https://oajdeeptturbo.github.io").split(",")
     if origin.strip()
 ]
 if _env_bool("ALLOW_LOCAL_ORIGINS", default=False):
@@ -74,14 +74,23 @@ ALLOWED_VIDEO_HOSTS = {
 }
 
 TEMP_ROOT = Path(os.getenv("TEMP_DOWNLOAD_DIR", "/tmp/novalaunch_dl")).resolve()
-BACKEND_LABEL = os.getenv("BACKEND_LABEL", "Cloud Server")
-MAX_CONCURRENT_DOWNLOADS = _env_int("MAX_CONCURRENT_DOWNLOADS", 2, minimum=1)
-MAX_FILESIZE_MB = _env_int("MAX_FILESIZE_MB", 300, minimum=10)
+BACKEND_LABEL = os.getenv("BACKEND_LABEL", "Render Cloud")
+MAX_CONCURRENT_DOWNLOADS = _env_int("MAX_CONCURRENT_DOWNLOADS", 1, minimum=1)
+MAX_FILESIZE_MB = _env_int("MAX_FILESIZE_MB", 250, minimum=10)
 MAX_FILESIZE_BYTES = MAX_FILESIZE_MB * 1024 * 1024
+MAX_UPLOAD_MB = _env_int("MAX_UPLOAD_MB", 100, minimum=5)
+MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024
 FILE_TTL_SECONDS = _env_int("FILE_TTL_SECONDS", 900, minimum=60)
 SEARCH_RATE_LIMIT = _env_int("SEARCH_RATE_LIMIT_PER_MIN", 20, minimum=1)
 DOWNLOAD_RATE_LIMIT = _env_int("DOWNLOAD_RATE_LIMIT_PER_10MIN", 6, minimum=1)
+MEDIA_RATE_LIMIT = _env_int("MEDIA_RATE_LIMIT_PER_10MIN", 8, minimum=1)
+CONTACT_RATE_LIMIT = _env_int("CONTACT_RATE_LIMIT_PER_10MIN", 5, minimum=1)
+AI_RATE_LIMIT = _env_int("AI_RATE_LIMIT_PER_10MIN", 10, minimum=1)
 MAX_SEARCH_RESULTS = _env_int("MAX_SEARCH_RESULTS", 10, minimum=1)
+
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
+CONTACT_WEBHOOK_URL = os.getenv("CONTACT_WEBHOOK_URL", "").strip()
 
 QUALITY_HEIGHTS = {
     "720p": 720,
@@ -96,11 +105,20 @@ STREAM_MODES = {
     "Audio Only": "audio_only",
 }
 
+ALLOWED_MEDIA_EXTENSIONS = {
+    ".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v",
+    ".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg",
+}
+MEDIA_OPERATIONS = {"trim", "extract-mp3", "compress", "mute", "convert-mp4"}
+AI_MODES = {"titles-tags", "description-chapters", "hook-outline"}
+
 _JOB_ID_RE = re.compile(r"^[a-f0-9]{12}$")
+_VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
+_EMAIL_RE = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
 
 
 class DownloadCancelled(Exception):
-    """Raised inside yt-dlp progress hook when a download is cancelled."""
+    """Raised inside yt-dlp progress hook when a job is cancelled."""
 
 
 class SearchRequest(BaseModel):
@@ -116,6 +134,18 @@ class DownloadRequest(BaseModel):
     trim_end: str = Field(default="", max_length=20)
 
 
+class ContactRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=100)
+    email: str = Field(..., min_length=5, max_length=150)
+    message: str = Field(default="", max_length=1000)
+
+
+class AiGenerateRequest(BaseModel):
+    topic: str = Field(..., min_length=2, max_length=400)
+    mode: str = Field(default="titles-tags")
+    tone: str = Field(default="Clear & Engaging", max_length=60)
+
+
 @dataclass
 class RateBucket:
     events: deque[float]
@@ -124,10 +154,15 @@ class RateBucket:
 _RATE_LOCK = threading.Lock()
 _SEARCH_BUCKETS: dict[str, RateBucket] = defaultdict(lambda: RateBucket(deque()))
 _DOWNLOAD_BUCKETS: dict[str, RateBucket] = defaultdict(lambda: RateBucket(deque()))
+_MEDIA_BUCKETS: dict[str, RateBucket] = defaultdict(lambda: RateBucket(deque()))
+_CONTACT_BUCKETS: dict[str, RateBucket] = defaultdict(lambda: RateBucket(deque()))
+_AI_BUCKETS: dict[str, RateBucket] = defaultdict(lambda: RateBucket(deque()))
 
 _JOBS_LOCK = threading.Lock()
 _JOBS: dict[str, dict[str, Any]] = {}
-_DOWNLOAD_SEMAPHORE = threading.Semaphore(MAX_CONCURRENT_DOWNLOADS)
+_STATS_LOCK = threading.Lock()
+_STATS = {"jobs_completed": 0, "waitlist_count": 0}
+_WORK_SEMAPHORE = threading.Semaphore(MAX_CONCURRENT_DOWNLOADS)
 
 
 def _client_ip(request: Request) -> str:
@@ -171,7 +206,6 @@ def _validate_supported_url(raw_url: str) -> str:
             detail=f"Unsupported URL host '{hostname}'. Allowed hosts: {allowed}.",
         )
 
-    # Reject any hostname that resolves to private, loopback, or reserved IPs (SSRF guard).
     try:
         infos = socket.getaddrinfo(hostname, None)
         for info in infos:
@@ -243,7 +277,7 @@ def _ffmpeg_available() -> bool:
 
 def _detect_js_runtimes() -> dict[str, dict[str, str]]:
     runtimes: dict[str, dict[str, str]] = {}
-    for name in ("node", "deno", "bun"):
+    for name in ("deno", "node", "bun"):
         found = shutil.which(name)
         if found:
             runtimes[name] = {"path": found}
@@ -259,6 +293,11 @@ def _friendly_ytdlp_error(exc: Exception) -> str:
         return "This video is unavailable, private, or restricted."
     if "unsupported url" in lower:
         return "Unsupported URL. Please provide a valid YouTube video link."
+    if "failed to extract any player response" in lower or "sign in to confirm" in lower:
+        return (
+            "YouTube blocked stream extraction from this cloud datacenter IP. "
+            "Use YouTube Search + HD Thumbnail here, or download full videos with YT Unlocked on your PC."
+        )
     if "timed out" in lower or "temporary failure" in lower or "403" in lower:
         return "Network error or upstream YouTube rejection while fetching the video. Please try again."
     return msg.splitlines()[0][:240] if msg else "Download failed."
@@ -338,6 +377,27 @@ def _update_job(job_id: str, **fields: Any) -> None:
             _JOBS[job_id].update(fields)
 
 
+def _mark_completed(job_id: str, final_file: Path) -> None:
+    size = final_file.stat().st_size
+    if size > MAX_FILESIZE_BYTES:
+        raise ValueError(f"Output file ({size // (1024 * 1024)} MB) exceeds {MAX_FILESIZE_MB} MB limit.")
+    _update_job(
+        job_id,
+        status="completed",
+        percent=100.0,
+        speed="--",
+        eta="00:00",
+        filename=final_file.name,
+        filepath=str(final_file),
+        filesize_bytes=size,
+        completed_at=time.time(),
+        output_dir=BACKEND_LABEL,
+    )
+    with _STATS_LOCK:
+        _STATS["jobs_completed"] += 1
+    logger.info("Job %s completed (%s, %d bytes)", job_id, final_file.name, size)
+
+
 def _execute_download(
     job_id: str,
     url: str,
@@ -347,8 +407,7 @@ def _execute_download(
     trim_end: str,
 ) -> None:
     job_dir = TEMP_ROOT / job_id
-    acquired = _DOWNLOAD_SEMAPHORE.acquire(timeout=120)
-    if not acquired:
+    if not _WORK_SEMAPHORE.acquire(timeout=120):
         _update_job(job_id, status="error", error="Server is busy. Please try again in a minute.")
         return
 
@@ -460,7 +519,6 @@ def _execute_download(
             ["tv", "web_embedded"],
             ["android_vr", "ios", "mweb"],
         ]
-        info: Any = None
         last_exc: Optional[Exception] = None
         for idx, clients in enumerate(client_strategies):
             attempt_opts = dict(opts)
@@ -503,7 +561,6 @@ def _execute_download(
                     raise
                 for part in job_dir.glob("*.part"):
                     part.unlink(missing_ok=True)
-                logger.info("Retrying %s with fallback client strategy (%d)", job_id, idx + 1)
 
         if last_exc is not None:
             raise last_exc
@@ -511,34 +568,108 @@ def _execute_download(
         if final_file is None or not final_file.is_file():
             raise RuntimeError("Download finished without an output file.")
 
-        size = final_file.stat().st_size
-        if size > MAX_FILESIZE_BYTES:
-            raise ValueError(f"Output file ({size // (1024 * 1024)} MB) exceeds {MAX_FILESIZE_MB} MB limit.")
-
-        _update_job(
-            job_id,
-            status="completed",
-            percent=100.0,
-            speed="--",
-            eta="00:00",
-            filename=final_file.name,
-            filepath=str(final_file),
-            filesize_bytes=size,
-            completed_at=time.time(),
-            output_dir=BACKEND_LABEL,
-        )
-        logger.info("Job %s completed (%s, %d bytes)", job_id, final_file.name, size)
+        _mark_completed(job_id, final_file)
     except DownloadCancelled:
         shutil.rmtree(job_dir, ignore_errors=True)
         _update_job(job_id, status="cancelled", error="Download cancelled by user.")
-        logger.info("Job %s cancelled", job_id)
     except Exception as exc:  # noqa: BLE001
         shutil.rmtree(job_dir, ignore_errors=True)
         friendly = _friendly_ytdlp_error(exc)
         _update_job(job_id, status="error", error=friendly)
         logger.warning("Job %s failed: %s", job_id, friendly)
     finally:
-        _DOWNLOAD_SEMAPHORE.release()
+        _WORK_SEMAPHORE.release()
+
+
+def _build_ffmpeg_args(
+    src_path: Path,
+    dst_path: Path,
+    operation: str,
+    start_sec: Optional[float],
+    end_sec: Optional[float],
+    target_height: int,
+) -> list[str]:
+    cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error"]
+    if start_sec is not None:
+        cmd.extend(["-ss", f"{start_sec:.3f}"])
+    cmd.extend(["-i", str(src_path)])
+    if end_sec is not None:
+        duration = end_sec - (start_sec or 0.0)
+        cmd.extend(["-t", f"{duration:.3f}"])
+
+    if operation == "extract-mp3":
+        cmd.extend(["-vn", "-acodec", "libmp3lame", "-q:a", "2", str(dst_path)])
+    elif operation == "mute":
+        if start_sec is not None or end_sec is not None:
+            cmd.extend(["-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-movflags", "+faststart", str(dst_path)])
+        else:
+            cmd.extend(["-an", "-c:v", "copy", str(dst_path)])
+    elif operation == "compress":
+        cmd.extend([
+            "-vf", f"scale=-2:'min(ih,{target_height})'",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "28",
+            "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart",
+            str(dst_path),
+        ])
+    elif operation == "convert-mp4":
+        cmd.extend([
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+            "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart",
+            str(dst_path),
+        ])
+    else:  # trim
+        cmd.extend([
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+            "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart",
+            str(dst_path),
+        ])
+    return cmd
+
+
+def _execute_media_job(
+    job_id: str,
+    src_path: Path,
+    operation: str,
+    trim_start: str,
+    trim_end: str,
+    target_height: int,
+) -> None:
+    job_dir = src_path.parent
+    if not _WORK_SEMAPHORE.acquire(timeout=120):
+        shutil.rmtree(job_dir, ignore_errors=True)
+        _update_job(job_id, status="error", error="Server is busy. Please try again in a minute.")
+        return
+
+    try:
+        if not _ffmpeg_available():
+            raise RuntimeError("FFmpeg is not installed on the backend server.")
+
+        start_sec: Optional[float] = _parse_timestamp(trim_start) if trim_start else None
+        end_sec: Optional[float] = _parse_timestamp(trim_end) if trim_end else None
+        if start_sec is not None and end_sec is not None and end_sec <= start_sec:
+            raise ValueError("Trim End must be greater than Trim Start.")
+        if operation == "trim" and start_sec is None and end_sec is None:
+            raise ValueError("Please provide Trim Start and/or Trim End for trimming.")
+
+        out_ext = ".mp3" if operation == "extract-mp3" else ".mp4"
+        safe_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", src_path.stem).strip("._") or "media"
+        dst_path = job_dir / f"{safe_stem}_{operation}{out_ext}"
+
+        _update_job(job_id, status="processing", percent=45.0, filename=dst_path.name)
+        cmd = _build_ffmpeg_args(src_path, dst_path, operation, start_sec, end_sec, target_height)
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=240, check=False)
+        if proc.returncode != 0 or not dst_path.is_file():
+            err_line = (proc.stderr or "FFmpeg processing failed.").strip().splitlines()[-1][:240]
+            raise RuntimeError(err_line)
+
+        src_path.unlink(missing_ok=True)
+        _mark_completed(job_id, dst_path)
+    except Exception as exc:  # noqa: BLE001
+        shutil.rmtree(job_dir, ignore_errors=True)
+        _update_job(job_id, status="error", error=str(exc)[:240])
+        logger.warning("Media job %s failed: %s", job_id, exc)
+    finally:
+        _WORK_SEMAPHORE.release()
 
 
 async def _cleanup_loop() -> None:
@@ -556,20 +687,17 @@ async def _cleanup_loop() -> None:
 
         for job_id in expired:
             shutil.rmtree(TEMP_ROOT / job_id, ignore_errors=True)
-        if expired:
-            logger.info("Cleaned up %d expired job directories", len(expired))
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     TEMP_ROOT.mkdir(parents=True, exist_ok=True)
+    submissions_file = TEMP_ROOT / "waitlist_submissions.jsonl"
+    if submissions_file.is_file():
+        with _STATS_LOCK:
+            _STATS["waitlist_count"] = sum(1 for _ in submissions_file.open("r", encoding="utf-8"))
     cleanup_task = asyncio.create_task(_cleanup_loop())
-    logger.info(
-        "NovaLaunch API started (allowed_origins=%s, max_concurrent=%d, max_mb=%d)",
-        ALLOWED_ORIGINS,
-        MAX_CONCURRENT_DOWNLOADS,
-        MAX_FILESIZE_MB,
-    )
+    logger.info("NovaLaunch API started (origins=%s, ai_ready=%s)", ALLOWED_ORIGINS, bool(GEMINI_API_KEY))
     try:
         yield
     finally:
@@ -577,7 +705,7 @@ async def lifespan(_: FastAPI):
         shutil.rmtree(TEMP_ROOT, ignore_errors=True)
 
 
-app = FastAPI(title="NovaLaunch yt-dlp Backend", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="NovaLaunch Cloud Backend", version="2.0.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -594,14 +722,24 @@ def health() -> dict[str, Any]:
         active = sum(1 for j in _JOBS.values() if j.get("status") in {"starting", "downloading", "processing"})
     return {
         "ok": True,
-        "engine": "gcp-fastapi-yt-dlp",
+        "engine": "render-fastapi-ffmpeg",
         "yt_dlp_version": getattr(yt_dlp.version, "__version__", "unknown"),
         "ffmpeg_available": _ffmpeg_available(),
         "js_runtimes": list(_detect_js_runtimes().keys()),
+        "ai_configured": bool(GEMINI_API_KEY),
         "active_downloads": active,
         "max_concurrent_downloads": MAX_CONCURRENT_DOWNLOADS,
         "max_filesize_mb": MAX_FILESIZE_MB,
+        "max_upload_mb": MAX_UPLOAD_MB,
     }
+
+
+@app.get("/api/stats")
+def stats() -> dict[str, Any]:
+    with _STATS_LOCK:
+        snapshot = dict(_STATS)
+    snapshot["ai_configured"] = bool(GEMINI_API_KEY)
+    return snapshot
 
 
 @app.post("/api/search")
@@ -614,8 +752,32 @@ async def search(payload: SearchRequest, request: Request) -> dict[str, Any]:
     except HTTPException:
         raise
     except Exception as exc:  # noqa: BLE001
-        logger.warning("Search failed for query=%r: %s", payload.query, exc)
         raise HTTPException(status_code=502, detail=_friendly_ytdlp_error(exc)) from exc
+
+
+@app.get("/api/thumbnail/{video_id}")
+async def download_thumbnail(video_id: str) -> Response:
+    if not _VIDEO_ID_RE.match(video_id):
+        raise HTTPException(status_code=400, detail="Invalid YouTube video ID.")
+
+    candidates = [
+        f"https://i.ytimg.com/vi/{video_id}/maxresdefault.jpg",
+        f"https://i.ytimg.com/vi/{video_id}/sddefault.jpg",
+        f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg",
+    ]
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        for url in candidates:
+            resp = await client.get(url)
+            if resp.status_code == 200 and resp.content and len(resp.content) > 1000:
+                return Response(
+                    content=resp.content,
+                    media_type="image/jpeg",
+                    headers={
+                        "Content-Disposition": f'attachment; filename="thumbnail_{video_id}.jpg"',
+                        "Cache-Control": "public, max-age=3600",
+                    },
+                )
+    raise HTTPException(status_code=404, detail="Thumbnail not found for that video ID.")
 
 
 @app.post("/api/download", status_code=202)
@@ -643,13 +805,170 @@ def start_download(payload: DownloadRequest, request: Request) -> dict[str, str]
             "created_at": time.time(),
         }
 
-    worker = threading.Thread(
+    threading.Thread(
         target=_execute_download,
         args=(job_id, validated_url, payload.quality, payload.stream_mode, payload.trim_start, payload.trim_end),
         daemon=True,
-    )
-    worker.start()
+    ).start()
     return {"job_id": job_id}
+
+
+@app.post("/api/media/process", status_code=202)
+async def process_uploaded_media(
+    request: Request,
+    file: UploadFile = File(...),
+    operation: str = Form("trim"),
+    trim_start: str = Form(""),
+    trim_end: str = Form(""),
+    target_height: int = Form(720),
+) -> dict[str, str]:
+    _enforce_rate_limit(_MEDIA_BUCKETS, _client_ip(request), MEDIA_RATE_LIMIT, 600, "FFmpeg studio")
+    if operation not in MEDIA_OPERATIONS:
+        raise HTTPException(status_code=400, detail="Unsupported media operation.")
+    if target_height not in {480, 720, 1080}:
+        raise HTTPException(status_code=400, detail="Target height must be 480, 720, or 1080.")
+
+    original_name = Path(file.filename or "upload.mp4").name
+    ext = Path(original_name).suffix.lower()
+    if ext not in ALLOWED_MEDIA_EXTENSIONS:
+        raise HTTPException(status_code=400, detail=f"Unsupported file extension '{ext}'.")
+
+    job_id = uuid.uuid4().hex[:12]
+    job_dir = TEMP_ROOT / job_id
+    job_dir.mkdir(parents=True, exist_ok=True)
+    src_path = job_dir / f"input{ext}"
+
+    total_written = 0
+    try:
+        with src_path.open("wb") as out:
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                total_written += len(chunk)
+                if total_written > MAX_UPLOAD_BYTES:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"Uploaded file exceeds the {MAX_UPLOAD_MB} MB limit.",
+                    )
+                out.write(chunk)
+        if total_written == 0:
+            raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+    except Exception:
+        shutil.rmtree(job_dir, ignore_errors=True)
+        raise
+    finally:
+        await file.close()
+
+    with _JOBS_LOCK:
+        _JOBS[job_id] = {
+            "job_id": job_id,
+            "status": "starting",
+            "percent": 15.0,
+            "speed": "--",
+            "eta": "--",
+            "filename": original_name,
+            "output_dir": BACKEND_LABEL,
+            "filesize_bytes": 0,
+            "error": "",
+            "cancelled": False,
+            "created_at": time.time(),
+        }
+
+    threading.Thread(
+        target=_execute_media_job,
+        args=(job_id, src_path, operation, trim_start.strip(), trim_end.strip(), target_height),
+        daemon=True,
+    ).start()
+    return {"job_id": job_id}
+
+
+@app.post("/api/contact")
+async def submit_contact(payload: ContactRequest, request: Request) -> dict[str, Any]:
+    _enforce_rate_limit(_CONTACT_BUCKETS, _client_ip(request), CONTACT_RATE_LIMIT, 600, "contact form")
+    name = payload.name.strip()
+    email = payload.email.strip()
+    message = payload.message.strip()
+    if not name or not _EMAIL_RE.match(email):
+        raise HTTPException(status_code=400, detail="Please enter your name and a valid email address.")
+
+    TEMP_ROOT.mkdir(parents=True, exist_ok=True)
+    record = {
+        "id": uuid.uuid4().hex[:10],
+        "name": name,
+        "email": email,
+        "message": message,
+        "submitted_at": time.time(),
+    }
+    submissions_file = TEMP_ROOT / "waitlist_submissions.jsonl"
+    with _STATS_LOCK:
+        with submissions_file.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record) + "\n")
+        _STATS["waitlist_count"] += 1
+        total_count = _STATS["waitlist_count"]
+
+    if CONTACT_WEBHOOK_URL:
+        try:
+            async with httpx.AsyncClient(timeout=8.0) as client:
+                await client.post(CONTACT_WEBHOOK_URL, json=record)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Contact webhook forward failed: %s", exc)
+
+    return {
+        "ok": True,
+        "id": record["id"],
+        "waitlist_count": total_count,
+        "message": f"Thanks, {name}! Saved on Render backend (#{total_count}).",
+    }
+
+
+@app.post("/api/ai/generate")
+async def ai_generate(payload: AiGenerateRequest, request: Request) -> dict[str, Any]:
+    _enforce_rate_limit(_AI_BUCKETS, _client_ip(request), AI_RATE_LIMIT, 600, "AI generator")
+    if payload.mode not in AI_MODES:
+        raise HTTPException(status_code=400, detail="Unsupported AI mode.")
+    if not GEMINI_API_KEY:
+        raise HTTPException(
+            status_code=503,
+            detail="GEMINI_API_KEY is not configured on Render yet. Add it in Render Dashboard -> Environment.",
+        )
+
+    prompts = {
+        "titles-tags": (
+            f"Generate 5 catchy YouTube video titles and 12 relevant SEO tags for this topic: "
+            f"'{payload.topic.strip()}'. Tone: {payload.tone}. Keep formatting clean with Markdown bullets."
+        ),
+        "description-chapters": (
+            f"Write a concise YouTube video description and example timestamped chapters for: "
+            f"'{payload.topic.strip()}'. Tone: {payload.tone}."
+        ),
+        "hook-outline": (
+            f"Write a strong 15-second opening hook and a 5-step video script outline for: "
+            f"'{payload.topic.strip()}'. Tone: {payload.tone}."
+        ),
+    }
+
+    endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
+    try:
+        async with httpx.AsyncClient(timeout=25.0) as client:
+            resp = await client.post(
+                endpoint,
+                headers={"x-goog-api-key": GEMINI_API_KEY, "Content-Type": "application/json"},
+                json={"contents": [{"parts": [{"text": prompts[payload.mode]}]}]},
+            )
+        if resp.status_code >= 400:
+            raise HTTPException(status_code=502, detail=f"Gemini API returned HTTP {resp.status_code}.")
+        data = resp.json()
+        candidates = data.get("candidates") or []
+        parts = ((candidates[0].get("content") or {}).get("parts") or []) if candidates else []
+        text = "".join(str(p.get("text") or "") for p in parts).strip()
+        if not text:
+            raise HTTPException(status_code=502, detail="Gemini API returned an empty response.")
+        return {"ok": True, "model": GEMINI_MODEL, "output": text}
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail=f"AI request failed: {exc}") from exc
 
 
 @app.get("/api/jobs/{job_id}")
@@ -659,7 +978,7 @@ def get_job(job_id: str) -> dict[str, Any]:
     with _JOBS_LOCK:
         job = dict(_JOBS.get(job_id) or {})
     if not job:
-        raise HTTPException(status_code=404, detail="Download job not found or expired.")
+        raise HTTPException(status_code=404, detail="Job not found or expired.")
     job.pop("filepath", None)
     return job
 
@@ -670,7 +989,7 @@ def cancel_job(job_id: str) -> dict[str, bool]:
         raise HTTPException(status_code=400, detail="Invalid job ID.")
     with _JOBS_LOCK:
         if job_id not in _JOBS:
-            raise HTTPException(status_code=404, detail="Download job not found.")
+            raise HTTPException(status_code=404, detail="Job not found.")
         _JOBS[job_id]["cancelled"] = True
     return {"cancelled": True}
 
@@ -682,7 +1001,7 @@ def download_file(job_id: str) -> FileResponse:
     with _JOBS_LOCK:
         job = dict(_JOBS.get(job_id) or {})
     if not job or job.get("status") != "completed":
-        raise HTTPException(status_code=404, detail="Downloaded file is not ready or has expired.")
+        raise HTTPException(status_code=404, detail="Processed file is not ready or has expired.")
 
     file_path = Path(str(job.get("filepath") or "")).resolve()
     if not file_path.is_file() or TEMP_ROOT not in file_path.parents:

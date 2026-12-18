@@ -19,6 +19,8 @@ services:
         value: "1"
       - key: MAX_FILESIZE_MB
         value: "250"
+      - key: MAX_UPLOAD_MB
+        value: "100"
       - key: FILE_TTL_SECONDS
         value: "900"
       - key: SEARCH_RATE_LIMIT_PER_MIN
@@ -27,3 +29,7 @@ services:
         value: "6"
       - key: MAX_SEARCH_RESULTS
         value: "10"
+      - key: GEMINI_MODEL
+        value: gemini-2.5-flash
+      - key: GEMINI_API_KEY
+        sync: false
