@@ -404,7 +404,8 @@ jobs:
             <div class="form-row" id="upscale-hw-row" hidden>
               <label for="upscale-compute">Browser Hardware Acceleration</label>
               <select id="upscale-compute">
-                <option value="auto" selected>Auto (WebGPU GPU AI first, WASM CPU fallback)</option>
+                <option value="auto" selected>Auto (Real-ESRGAN AI, fast GPU fallback)</option>
+                <option value="webgl2">Instant GPU Shader (WebGL2 — &lt;1s, zero CDN download)</option>
                 <option value="gpu">Force GPU (WebGPU AI / WebGL2 Shader)</option>
                 <option value="cpu">Force CPU (WASM AI / Canvas2D)</option>
               </select>

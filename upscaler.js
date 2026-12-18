@@ -6,45 +6,73 @@
   let ortLoadPromise = null;
   const ortSessions = {};
 
+  const withTimeout = (promise, ms, message) =>
+    new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(message)), ms);
+      promise.then(
+        (val) => {
+          clearTimeout(timer);
+          resolve(val);
+        },
+        (err) => {
+          clearTimeout(timer);
+          reject(err);
+        }
+      );
+    });
+
   const loadOrt = () => {
     if (window.ort) return Promise.resolve(window.ort);
     if (ortLoadPromise) return ortLoadPromise;
-    ortLoadPromise = new Promise((resolve, reject) => {
-      const script = document.createElement("script");
-      script.src = `${ORT_CDN}/ort.webgpu.min.js`;
-      script.async = true;
-      script.onload = () => {
-        if (window.ort) {
-          window.ort.env.wasm.wasmPaths = `${ORT_CDN}/`;
-          window.ort.env.wasm.numThreads = 1;
-          window.ort.env.wasm.proxy = false;
-          resolve(window.ort);
-        } else {
-          reject(new Error("onnxruntime-web failed to initialize."));
-        }
-      };
-      script.onerror = () => reject(new Error("Could not load onnxruntime-web from CDN."));
-      document.head.appendChild(script);
+    ortLoadPromise = withTimeout(
+      new Promise((resolve, reject) => {
+        const script = document.createElement("script");
+        script.src = `${ORT_CDN}/ort.webgpu.min.js`;
+        script.async = true;
+        script.onload = () => {
+          if (window.ort) {
+            window.ort.env.wasm.wasmPaths = `${ORT_CDN}/`;
+            window.ort.env.wasm.numThreads = 1;
+            window.ort.env.wasm.proxy = false;
+            resolve(window.ort);
+          } else {
+            reject(new Error("onnxruntime-web failed to initialize."));
+          }
+        };
+        script.onerror = () => reject(new Error("Could not load onnxruntime-web from CDN."));
+        document.head.appendChild(script);
+      }),
+      15000,
+      "Timed out loading ONNX Runtime from CDN."
+    ).catch((err) => {
+      ortLoadPromise = null;
+      throw err;
     });
     return ortLoadPromise;
   };
 
-  const getAiSession = async (computeMode) => {
+  const getAiSession = async (computeMode, onPhase) => {
+    if (onPhase) onPhase("Loading ONNX WebGPU AI runtime...", 14);
     const ort = await loadOrt();
     const hasWebGpu = Boolean(navigator.gpu);
     if (computeMode === "gpu" && !hasWebGpu) {
-      throw new Error("WebGPU is not available; falling back to WebGL2 GPU shader.");
+      throw new Error("WebGPU is not available; using WebGL2 GPU shader.");
     }
     const providerKey = computeMode === "cpu" ? "wasm" : hasWebGpu ? "webgpu" : "wasm";
     if (ortSessions[providerKey]) {
       return { ort, ...ortSessions[providerKey] };
     }
 
+    if (onPhase) onPhase("Loading Real-ESRGAN x4v3 model & WASM...", 22);
     const providers = providerKey === "webgpu" ? ["webgpu", "wasm"] : ["wasm"];
-    const session = await ort.InferenceSession.create(MODEL_URL, {
-      executionProviders: providers,
-      graphOptimizationLevel: "all",
-    });
+    const session = await withTimeout(
+      ort.InferenceSession.create(MODEL_URL, {
+        executionProviders: providers,
+        graphOptimizationLevel: "all",
+      }),
+      25000,
+      "Timed out initializing Real-ESRGAN ONNX session."
+    );
     const label =
       providerKey === "webgpu"
         ? "Real-ESRGAN x4v3 AI (Browser GPU · WebGPU)"
@@ -357,7 +385,7 @@
 
   const upscaleImage = async (
     file,
-    { maxWidth = 3840, maxHeight = 2160, sharpen = "medium", computeMode = "auto", onProgress }
+    { maxWidth = 3840, maxHeight = 2160, sharpen = "medium", computeMode = "auto", onProgress, onPhase }
   ) => {
     const started = performance.now();
     const bitmap = await createImageBitmap(file);
@@ -366,19 +394,28 @@
     let outputCanvas = null;
     let backendUsed = "";
 
-    try {
-      const { ort, session, label } = await getAiSession(computeMode);
-      outputCanvas = await runOnnxFrame(bitmap, bitmap.width, bitmap.height, {
-        ort,
-        session,
-        maxWidth,
-        maxHeight,
-        onTileProgress: (frac) => onProgress && onProgress(Math.round(frac * 95)),
-      });
-      backendUsed = label;
-    } catch {
+    const tryOnnx = computeMode === "auto" || computeMode === "ai" || computeMode === "gpu";
+    if (tryOnnx && computeMode !== "webgl2" && computeMode !== "cpu") {
+      try {
+        const { ort, session, label } = await getAiSession(computeMode, onPhase);
+        if (onPhase) onPhase("Running Real-ESRGAN x4v3 AI tiles...", 30);
+        outputCanvas = await runOnnxFrame(bitmap, bitmap.width, bitmap.height, {
+          ort,
+          session,
+          maxWidth,
+          maxHeight,
+          onTileProgress: (frac) => onProgress && onProgress(Math.round(30 + frac * 65)),
+        });
+        backendUsed = label;
+      } catch {
+        // Fall through cleanly to instant zero-CDN GPU shader / CPU
+      }
+    }
+
+    if (!outputCanvas) {
       const { width: dstW, height: dstH } = fitTargetDimensions(bitmap.width, bitmap.height, maxWidth, maxHeight);
       if (computeMode !== "cpu") {
+        if (onPhase) onPhase("Upscaling with Browser GPU (WebGL2 shader)...", 60);
         const gpu = createWebGLRenderer(dstW, dstH);
         if (gpu) {
           gpu.draw(bitmap, bitmap.width, bitmap.height, sharpness * 1.4, true);
@@ -387,6 +424,7 @@
         }
       }
       if (!outputCanvas) {
+        if (onPhase) onPhase("Upscaling with Browser CPU...", 60);
         const canvas = document.createElement("canvas");
         canvas.width = dstW;
         canvas.height = dstH;
@@ -424,7 +462,7 @@
 
   const upscaleVideoOnnx = async (
     video,
-    { ort, session, label, maxWidth, maxHeight, onProgress, signal }
+    { ort, session, label, maxWidth, maxHeight, onProgress, onPhase, signal }
   ) => {
     const started = performance.now();
     const fitted = fitTargetDimensions(video.videoWidth || 1280, video.videoHeight || 720, maxWidth, maxHeight);
@@ -468,6 +506,7 @@
       });
     };
 
+    if (onPhase) onPhase("Running Real-ESRGAN AI on video frames...", 25);
     recorder.start(250);
     for (let i = 0; i < totalFrames; i += 1) {
       if (signal?.aborted) {
@@ -489,7 +528,7 @@
         videoTrack.requestFrame();
       }
       if (onProgress) {
-        onProgress(Math.min(99, Math.round(((i + 1) / totalFrames) * 100)));
+        onProgress(Math.min(99, Math.round(25 + ((i + 1) / totalFrames) * 74)));
       }
     }
     if (recorder.state !== "inactive") recorder.stop();
@@ -507,7 +546,7 @@
 
   const upscaleVideo = async (
     file,
-    { maxWidth = 3840, maxHeight = 2160, sharpen = "medium", computeMode = "auto", onProgress, signal }
+    { maxWidth = 3840, maxHeight = 2160, sharpen = "medium", computeMode = "auto", onProgress, onPhase, signal }
   ) => {
     if (typeof MediaRecorder === "undefined") {
       throw new Error("MediaRecorder is not supported in this browser for local video upscaling.");
@@ -526,10 +565,9 @@
     });
 
     try {
-      // Run real in-browser WebGPU Real-ESRGAN AI for short clips (<= 10s) when WebGPU is present
-      if (computeMode !== "cpu" && navigator.gpu && video.duration > 0 && video.duration <= 10) {
+      if (computeMode !== "cpu" && computeMode !== "webgl2" && navigator.gpu && video.duration > 0 && video.duration <= 10) {
         try {
-          const { ort, session, label } = await getAiSession("auto");
+          const { ort, session, label } = await getAiSession("auto", onPhase);
           return await upscaleVideoOnnx(video, {
             ort,
             session,
@@ -537,11 +575,11 @@
             maxWidth,
             maxHeight,
             onProgress,
+            onPhase,
             signal,
           });
         } catch (err) {
           if (signal?.aborted) throw err;
-          // Fall through smoothly to real-time WebGL2 GPU shader
         }
       }
 
@@ -576,6 +614,7 @@
         cpuCtx.imageSmoothingQuality = "high";
       }
 
+      if (onPhase) onPhase(`Upscaling video via ${backendUsed}...`, 15);
       const targetCanvas = gpu ? gpu.canvas : cpuCanvas;
       const stream = targetCanvas.captureStream(30);
       const mimeType = MediaRecorder.isTypeSupported("video/webm;codecs=vp9")

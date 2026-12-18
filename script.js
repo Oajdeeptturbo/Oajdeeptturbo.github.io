@@ -1014,6 +1014,14 @@
       const controller = new AbortController();
       upscaleState.localAbort = controller;
 
+      const setLocalPhase = (text, pct) => {
+        if (upscaleProgressStatus && text) upscaleProgressStatus.textContent = text;
+        if (typeof pct === "number") {
+          if (upscaleProgressFill) upscaleProgressFill.style.width = `${pct}%`;
+          if (upscaleProgressPct) upscaleProgressPct.textContent = `${pct}%`;
+        }
+      };
+
       try {
         const result = isImage
           ? await window.NovaUpscaler.upscaleImage(file, {
@@ -1021,11 +1029,8 @@
               maxHeight: maxH,
               sharpen,
               computeMode,
-              onProgress: (pct) => {
-                if (upscaleProgressFill) upscaleProgressFill.style.width = `${pct}%`;
-                if (upscaleProgressPct) upscaleProgressPct.textContent = `${pct}%`;
-                if (upscaleProgressStatus) upscaleProgressStatus.textContent = "Running Real-ESRGAN AI locally...";
-              },
+              onPhase: setLocalPhase,
+              onProgress: (pct) => setLocalPhase(null, pct),
             })
           : await window.NovaUpscaler.upscaleVideo(file, {
               maxWidth: maxW,
@@ -1033,10 +1038,8 @@
               sharpen,
               computeMode,
               signal: controller.signal,
-              onProgress: (pct) => {
-                if (upscaleProgressFill) upscaleProgressFill.style.width = `${pct}%`;
-                if (upscaleProgressPct) upscaleProgressPct.textContent = `${pct}%`;
-              },
+              onPhase: setLocalPhase,
+              onProgress: (pct) => setLocalPhase(null, pct),
             });
 
         const url = URL.createObjectURL(result.blob);
