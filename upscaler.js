@@ -16,6 +16,8 @@
       script.onload = () => {
         if (window.ort) {
           window.ort.env.wasm.wasmPaths = `${ORT_CDN}/`;
+          window.ort.env.wasm.numThreads = 1;
+          window.ort.env.wasm.proxy = false;
           resolve(window.ort);
         } else {
           reject(new Error("onnxruntime-web failed to initialize."));
@@ -30,6 +32,9 @@
   const getAiSession = async (computeMode) => {
     const ort = await loadOrt();
     const hasWebGpu = Boolean(navigator.gpu);
+    if (computeMode === "gpu" && !hasWebGpu) {
+      throw new Error("WebGPU is not available; falling back to WebGL2 GPU shader.");
+    }
     const providerKey = computeMode === "cpu" ? "wasm" : hasWebGpu ? "webgpu" : "wasm";
     if (ortSessions[providerKey]) {
       return { ort, ...ortSessions[providerKey] };
@@ -449,6 +454,20 @@
       recorder.onerror = (ev) => reject(ev.error || new Error("Video encoding failed."));
     });
 
+    const seekVideo = (targetTime) => {
+      if (Math.abs(video.currentTime - targetTime) < 0.002 && video.readyState >= 2) {
+        return Promise.resolve();
+      }
+      return new Promise((resolve) => {
+        const timer = setTimeout(resolve, 1500);
+        video.onseeked = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        video.currentTime = targetTime;
+      });
+    };
+
     recorder.start(250);
     for (let i = 0; i < totalFrames; i += 1) {
       if (signal?.aborted) {
@@ -456,10 +475,7 @@
         throw new Error("Local upscaling cancelled.");
       }
       const targetTime = Math.min(duration, i / fps);
-      video.currentTime = targetTime;
-      await new Promise((resolve) => {
-        video.onseeked = resolve;
-      });
+      await seekVideo(targetTime);
       const aiCanvas = await runOnnxFrame(video, video.videoWidth, video.videoHeight, {
         ort,
         session,
@@ -468,6 +484,10 @@
         signal,
       });
       outCtx.drawImage(aiCanvas, 0, 0, fitted.width, fitted.height);
+      const videoTrack = stream.getVideoTracks?.()[0];
+      if (videoTrack && typeof videoTrack.requestFrame === "function") {
+        videoTrack.requestFrame();
+      }
       if (onProgress) {
         onProgress(Math.min(99, Math.round(((i + 1) / totalFrames) * 100)));
       }
