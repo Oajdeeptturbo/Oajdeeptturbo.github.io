@@ -6,8 +6,8 @@
   const navLinks = document.getElementById("nav-links");
   const yearSpan = document.getElementById("year");
 
-  // Set this to your deployed Render HTTPS backend URL (e.g. "https://novalaunch-ytdlp-api.onrender.com").
-  const CLOUD_BACKEND_URL = "";
+  // Deployed Render HTTPS backend URL
+  const CLOUD_BACKEND_URL = "https://novalaunch-ytdlp-api.onrender.com";
   const BACKEND_STORAGE_KEY = "novalaunch_backend_url";
 
   if (yearSpan) {
