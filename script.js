@@ -6,7 +6,7 @@
   const navLinks = document.getElementById("nav-links");
   const yearSpan = document.getElementById("year");
 
-  // Set this to your deployed Google Cloud HTTPS backend URL (e.g. "https://34.x.x.x.sslip.io").
+  // Set this to your deployed Render HTTPS backend URL (e.g. "https://novalaunch-ytdlp-api.onrender.com").
   const CLOUD_BACKEND_URL = "";
   const BACKEND_STORAGE_KEY = "novalaunch_backend_url";
 
@@ -332,10 +332,10 @@
     if (!base) {
       state.engineOnline = false;
       if (engineDot) engineDot.className = "engine-dot offline";
-      if (engineTitle) engineTitle.textContent = "Google Cloud Backend Not Linked Yet";
+      if (engineTitle) engineTitle.textContent = "Render Backend Not Linked Yet";
       if (engineSub) {
         engineSub.textContent =
-          "Deploy backend/ to your Google Cloud e2-micro VM and paste its HTTPS URL (or set CLOUD_BACKEND_URL in script.js).";
+          "Deploy this repo to Render (render.yaml), then paste your https://*.onrender.com URL here or set CLOUD_BACKEND_URL in script.js.";
       }
       return;
     }
@@ -345,7 +345,7 @@
       if (engineDot) engineDot.className = "engine-dot offline";
       if (engineTitle) engineTitle.textContent = "HTTPS Backend URL Required";
       if (engineSub) {
-        engineSub.textContent = "Use an https:// URL (e.g. https://your-vm-ip.sslip.io) so GitHub Pages can connect securely.";
+        engineSub.textContent = "Use an https:// URL (e.g. https://novalaunch-ytdlp-api.onrender.com) so GitHub Pages can connect securely.";
       }
       return;
     }
@@ -354,16 +354,19 @@
       localStorage.setItem(BACKEND_STORAGE_KEY, base);
     }
 
+    if (engineTitle) engineTitle.textContent = "Connecting to Render backend...";
+    if (engineSub) engineSub.textContent = `Checking ${base}/api/health (Render free tier cold start may take ~30s)...`;
+
     try {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 4500);
+      const timer = setTimeout(() => controller.abort(), 35000);
       const resp = await fetch(`${base}/api/health`, { signal: controller.signal });
       clearTimeout(timer);
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const data = await resp.json();
       state.engineOnline = Boolean(data.ok);
       if (engineDot) engineDot.className = "engine-dot online";
-      if (engineTitle) engineTitle.textContent = "Google Cloud Backend Connected (24/7)";
+      if (engineTitle) engineTitle.textContent = "Render Cloud Backend Connected";
       if (engineSub) {
         const ff = data.ffmpeg_available ? "FFmpeg ready" : "FFmpeg missing";
         const cap = data.max_filesize_mb ? `Max ${data.max_filesize_mb} MB` : "";
@@ -379,9 +382,9 @@
     } catch {
       state.engineOnline = false;
       if (engineDot) engineDot.className = "engine-dot offline";
-      if (engineTitle) engineTitle.textContent = "Google Cloud Backend Unreachable";
+      if (engineTitle) engineTitle.textContent = "Render Backend Unreachable";
       if (engineSub) {
-        engineSub.textContent = `Could not reach ${base}/api/health. Check that the VM, Caddy HTTPS, and systemd service are running.`;
+        engineSub.textContent = `Could not reach ${base}/api/health. Verify the Render service is running or try Connect again.`;
       }
     }
   };
@@ -427,12 +430,12 @@
         renderResults(state.results);
         selectVideo(directItem);
         setSearchMessage(
-          "Video URL loaded. Connect the Google Cloud HTTPS backend above for live downloads, or copy the CLI command below.",
+          "Video URL loaded. Connect your Render HTTPS backend above for live downloads, or copy the CLI command below.",
           "success"
         );
       } else {
         setSearchMessage(
-          "Google Cloud backend is not connected yet. Connect your HTTPS backend URL above, or copy the CLI command below.",
+          "Render backend is not connected yet. Connect your https://*.onrender.com URL above, or copy the CLI command below.",
           "error"
         );
       }
@@ -440,7 +443,7 @@
     }
 
     if (searchBtn) searchBtn.disabled = true;
-    setSearchMessage("Searching YouTube via Google Cloud backend...");
+    setSearchMessage("Searching YouTube via Render backend...");
 
     try {
       const resp = await fetch(`${getEngineUrl()}/api/search`, {
@@ -526,7 +529,7 @@
 
     if (!state.engineOnline) {
       setSearchMessage(
-        "Connect the Google Cloud HTTPS backend above to download in-browser, or use YT Unlocked / the CLI command.",
+        "Connect your Render HTTPS backend above to download in-browser, or use YT Unlocked / the CLI command.",
         "error"
       );
       return;
@@ -539,7 +542,7 @@
     if (downloadBtn) downloadBtn.disabled = true;
     if (progressFill) progressFill.style.width = "0%";
     if (progressPct) progressPct.textContent = "0%";
-    if (progressStatus) progressStatus.textContent = "Starting yt-dlp on Google Cloud...";
+    if (progressStatus) progressStatus.textContent = "Starting yt-dlp on Render backend...";
 
     try {
       const resp = await fetch(`${getEngineUrl()}/api/download`, {
@@ -578,12 +581,13 @@
             stopPolling();
             if (downloadBtn) downloadBtn.disabled = false;
             if (cancelBtn) cancelBtn.hidden = true;
-            if (progressStatus) progressStatus.textContent = "Ready to download from Google Cloud";
+            if (progressStatus) progressStatus.textContent = "Ready to download from Render";
             if (saveLink) {
               saveLink.href = `${getEngineUrl()}/api/file/${state.activeJobId}`;
               saveLink.hidden = false;
+              saveLink.click();
             }
-            setSearchMessage("Processing complete! Click Save File to download to your device.", "success");
+            setSearchMessage("Processing complete! Downloading file (or click Save File anytime within 15 min).", "success");
           } else if (job.status === "error" || job.status === "cancelled") {
             stopPolling();
             if (downloadBtn) downloadBtn.disabled = false;

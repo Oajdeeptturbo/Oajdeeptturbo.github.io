@@ -74,6 +74,7 @@ ALLOWED_VIDEO_HOSTS = {
 }
 
 TEMP_ROOT = Path(os.getenv("TEMP_DOWNLOAD_DIR", "/tmp/novalaunch_dl")).resolve()
+BACKEND_LABEL = os.getenv("BACKEND_LABEL", "Cloud Server")
 MAX_CONCURRENT_DOWNLOADS = _env_int("MAX_CONCURRENT_DOWNLOADS", 2, minimum=1)
 MAX_FILESIZE_MB = _env_int("MAX_FILESIZE_MB", 300, minimum=10)
 MAX_FILESIZE_BYTES = MAX_FILESIZE_MB * 1024 * 1024
@@ -474,7 +475,7 @@ def _execute_download(
             filepath=str(final_file),
             filesize_bytes=size,
             completed_at=time.time(),
-            output_dir="Google Cloud VM",
+            output_dir=BACKEND_LABEL,
         )
         logger.info("Job %s completed (%s, %d bytes)", job_id, final_file.name, size)
     except DownloadCancelled:
@@ -584,7 +585,7 @@ def start_download(payload: DownloadRequest, request: Request) -> dict[str, str]
             "speed": "--",
             "eta": "--",
             "filename": "",
-            "output_dir": "Google Cloud VM",
+            "output_dir": BACKEND_LABEL,
             "filesize_bytes": 0,
             "error": "",
             "cancelled": False,

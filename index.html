@@ -108,16 +108,16 @@ jobs:
           <p class="eyebrow">YouTube Video Downloader</p>
           <h2>YT Unlocked Web Studio — Search, Select &amp; Download</h2>
           <p class="section-sub">
-            Search YouTube videos, pick Stream Mode &amp; Quality (720p–4K), trim timestamps, and download directly via the 24/7 Google Cloud <code>yt-dlp</code> + FFmpeg backend or grab the standalone desktop app.
+            Search YouTube videos or paste a URL, pick Stream Mode &amp; Quality (720p–4K), trim timestamps, and process downloads on your Render <code>yt-dlp</code> + FFmpeg backend.
           </p>
         </div>
 
         <article class="card dl-banner">
           <div class="dl-banner-copy">
             <span class="badge badge-inline">App Downloads · Powered by yt-dlp &amp; FFmpeg</span>
-            <h3>YT Unlocked Desktop &amp; 24/7 Cloud Engine</h3>
+            <h3>YT Unlocked Desktop &amp; Render Cloud Backend</h3>
             <p>
-              GitHub Pages hosts this static web interface at <a href="https://oajdeeptturbo.github.io/" class="inline-link" target="_blank" rel="noopener noreferrer">https://oajdeeptturbo.github.io/</a>, connected via HTTPS to a Google Cloud Compute Engine (<code>e2-micro</code>) backend running FastAPI, <code>yt-dlp</code>, and FFmpeg.
+              GitHub Pages hosts this static web interface at <a href="https://oajdeeptturbo.github.io/" class="inline-link" target="_blank" rel="noopener noreferrer">https://oajdeeptturbo.github.io/</a> and sends download requests over HTTPS to your Render backend running FastAPI, <code>yt-dlp</code>, and FFmpeg.
             </p>
           </div>
           <div class="dl-actions">
@@ -159,13 +159,13 @@ jobs:
           <div class="engine-status-wrap">
             <span class="engine-dot" id="engine-dot" aria-hidden="true"></span>
             <div>
-              <strong id="engine-status-title">Checking Google Cloud backend...</strong>
-              <p class="engine-sub" id="engine-status-sub">Connecting to 24/7 HTTPS FastAPI + yt-dlp + FFmpeg backend</p>
+              <strong id="engine-status-title">Checking Render backend...</strong>
+              <p class="engine-sub" id="engine-status-sub">Connecting to HTTPS FastAPI + yt-dlp + FFmpeg backend on Render</p>
             </div>
           </div>
           <div class="engine-controls">
-            <label class="sr-only" for="engine-url">Cloud Backend HTTPS URL</label>
-            <input type="url" id="engine-url" value="" placeholder="https://your-gcp-backend.sslip.io" aria-label="Cloud Backend HTTPS URL" />
+            <label class="sr-only" for="engine-url">Render Backend HTTPS URL</label>
+            <input type="url" id="engine-url" value="" placeholder="https://novalaunch-ytdlp-api.onrender.com" aria-label="Render Backend HTTPS URL" />
             <button type="button" class="btn btn-sm btn-secondary" id="reconnect-engine">Connect</button>
           </div>
         </div>
