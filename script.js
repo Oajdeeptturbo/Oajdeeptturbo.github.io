@@ -910,6 +910,250 @@
     }
   });
 
+  // 2-Mode 4K Upscaler Studio (Mode 1: Render Cloud FFmpeg | Mode 2: User System GPU/CPU)
+  const upscaleForm = document.getElementById("upscale-form");
+  const upscaleModeChips = document.getElementById("upscale-mode-chips");
+  const upscaleModeDesc = document.getElementById("upscale-mode-desc");
+  const upscaleHwRow = document.getElementById("upscale-hw-row");
+  const upscaleComputeSelect = document.getElementById("upscale-compute");
+  const upscaleHwInfo = document.getElementById("upscale-hw-info");
+  const upscaleFileInput = document.getElementById("upscale-file");
+  const upscaleResSelect = document.getElementById("upscale-res");
+  const upscaleSharpenSelect = document.getElementById("upscale-sharpen");
+  const upscaleStartBtn = document.getElementById("upscale-start-btn");
+  const upscaleCancelBtn = document.getElementById("upscale-cancel-btn");
+  const upscaleSaveLink = document.getElementById("upscale-save-link");
+  const upscaleProgressWrap = document.getElementById("upscale-progress-wrap");
+  const upscaleProgressStatus = document.getElementById("upscale-progress-status");
+  const upscaleProgressPct = document.getElementById("upscale-progress-pct");
+  const upscaleProgressFill = document.getElementById("upscale-progress-fill");
+  const upscaleStatus = document.getElementById("upscale-status");
+  const upscaleResultMeta = document.getElementById("upscale-result-meta");
+  const upscalePreviewImg = document.getElementById("upscale-preview-img");
+  const upscalePreviewEmpty = document.getElementById("upscale-preview-empty");
+
+  const upscaleState = {
+    mode: "render",
+    pollTimer: null,
+    localAbort: null,
+    blobUrl: null,
+  };
+
+  const refreshLocalHardwareBadge = () => {
+    if (!upscaleHwInfo || !window.NovaUpscaler) return;
+    const hw = window.NovaUpscaler.detectHardware();
+    upscaleHwInfo.textContent = hw.webgl2
+      ? `Detected: ${hw.gpuName} · ${hw.cores} CPU threads`
+      : `WebGL2 unavailable — will use ${hw.cores} CPU threads`;
+  };
+  refreshLocalHardwareBadge();
+
+  upscaleModeChips?.addEventListener("click", (event) => {
+    const btn = event.target.closest("button[data-upscale-mode]");
+    if (!btn) return;
+    upscaleState.mode = btn.dataset.upscaleMode || "render";
+    upscaleModeChips.querySelectorAll(".chip").forEach((c) => c.classList.toggle("active", c === btn));
+    const isLocal = upscaleState.mode === "local";
+    if (upscaleHwRow) upscaleHwRow.hidden = !isLocal;
+    if (upscaleModeDesc) {
+      upscaleModeDesc.textContent = isLocal
+        ? "Runs 100% on your own GPU (WebGL2 Bicubic + Edge Shader) or CPU in-browser with zero file upload."
+        : "Uploads media to Render (max 100 MB) and upscales with FFmpeg Lanczos + Detail Enhance.";
+    }
+  });
+
+  const revokeUpscaleBlob = () => {
+    if (upscaleState.blobUrl) {
+      URL.revokeObjectURL(upscaleState.blobUrl);
+      upscaleState.blobUrl = null;
+    }
+  };
+
+  upscaleCancelBtn?.addEventListener("click", () => {
+    if (upscaleState.localAbort) {
+      upscaleState.localAbort.abort();
+    }
+  });
+
+  upscaleForm?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const file = upscaleFileInput?.files?.[0];
+    if (!file) {
+      setStatus(upscaleStatus, "Please choose an image or video file first.", "error");
+      return;
+    }
+
+    const resKey = upscaleResSelect?.value || "4k";
+    const sharpen = upscaleSharpenSelect?.value || "medium";
+    const maxW = resKey === "2k" ? 2560 : 3840;
+    const maxH = resKey === "2k" ? 1440 : 2160;
+    const isImage = file.type.startsWith("image/") || /\.(png|jpe?g|webp)$/i.test(file.name);
+
+    revokeUpscaleBlob();
+    if (upscaleSaveLink) upscaleSaveLink.hidden = true;
+    if (upscalePreviewImg) upscalePreviewImg.hidden = true;
+    if (upscalePreviewEmpty) upscalePreviewEmpty.hidden = false;
+    if (upscaleProgressWrap) upscaleProgressWrap.hidden = false;
+    if (upscaleProgressFill) upscaleProgressFill.style.width = "10%";
+    if (upscaleProgressPct) upscaleProgressPct.textContent = "10%";
+
+    if (upscaleState.mode === "local") {
+      if (!window.NovaUpscaler) {
+        setStatus(upscaleStatus, "Local upscaler module failed to load.", "error");
+        return;
+      }
+      const computeMode = upscaleComputeSelect?.value || "auto";
+      if (upscaleStartBtn) upscaleStartBtn.disabled = true;
+      if (upscaleCancelBtn) upscaleCancelBtn.hidden = isImage;
+      if (upscaleProgressStatus) {
+        upscaleProgressStatus.textContent = isImage
+          ? "Upscaling image on your GPU/CPU..."
+          : "Upscaling video on your GPU/CPU (plays in real time)...";
+      }
+      setStatus(upscaleStatus, "Running local upscaler on your device...");
+
+      const controller = new AbortController();
+      upscaleState.localAbort = controller;
+
+      try {
+        const result = isImage
+          ? await window.NovaUpscaler.upscaleImage(file, {
+              maxWidth: maxW,
+              maxHeight: maxH,
+              sharpen,
+              computeMode,
+            })
+          : await window.NovaUpscaler.upscaleVideo(file, {
+              maxWidth: maxW,
+              maxHeight: maxH,
+              sharpen,
+              computeMode,
+              signal: controller.signal,
+              onProgress: (pct) => {
+                if (upscaleProgressFill) upscaleProgressFill.style.width = `${pct}%`;
+                if (upscaleProgressPct) upscaleProgressPct.textContent = `${pct}%`;
+              },
+            });
+
+        const url = URL.createObjectURL(result.blob);
+        upscaleState.blobUrl = url;
+        const baseName = file.name.replace(/\.[^.]+$/, "") || "upscaled";
+        const outName = `${baseName}_${resKey}.${result.ext}`;
+
+        if (upscaleProgressFill) upscaleProgressFill.style.width = "100%";
+        if (upscaleProgressPct) upscaleProgressPct.textContent = "100%";
+        if (upscaleProgressStatus) upscaleProgressStatus.textContent = `Done (${result.backendUsed})`;
+        if (upscaleResultMeta) {
+          upscaleResultMeta.textContent = `${result.width}×${result.height} · ${result.backendUsed} · ${result.elapsedMs} ms`;
+        }
+        if (isImage && upscalePreviewImg && upscalePreviewEmpty) {
+          upscalePreviewImg.src = url;
+          upscalePreviewImg.hidden = false;
+          upscalePreviewEmpty.hidden = true;
+        }
+        if (upscaleSaveLink) {
+          upscaleSaveLink.href = url;
+          upscaleSaveLink.download = outName;
+          upscaleSaveLink.hidden = false;
+          upscaleSaveLink.click();
+        }
+        setStatus(upscaleStatus, `Upscaled locally to ${result.width}×${result.height} using ${result.backendUsed}.`, "success");
+      } catch (err) {
+        setStatus(upscaleStatus, err.message || "Local upscaling failed.", "error");
+      } finally {
+        upscaleState.localAbort = null;
+        if (upscaleStartBtn) upscaleStartBtn.disabled = false;
+        if (upscaleCancelBtn) upscaleCancelBtn.hidden = true;
+      }
+      return;
+    }
+
+    // Mode 1: Render Cloud Upscale
+    if (file.size > state.maxUploadMb * 1024 * 1024) {
+      setStatus(upscaleStatus, `File exceeds ${state.maxUploadMb} MB Render limit. Switch to Mode 2 (User System GPU/CPU) for unlimited local files.`, "error");
+      return;
+    }
+
+    if (!state.engineOnline) {
+      await checkEngine();
+    }
+    if (!state.engineOnline) {
+      setStatus(upscaleStatus, "Render backend is unreachable. Click Connect above or use Mode 2 (User System).", "error");
+      return;
+    }
+
+    if (upscaleState.pollTimer) {
+      clearInterval(upscaleState.pollTimer);
+      upscaleState.pollTimer = null;
+    }
+    if (upscaleStartBtn) upscaleStartBtn.disabled = true;
+    if (upscaleProgressStatus) upscaleProgressStatus.textContent = "Uploading to Render...";
+    setStatus(upscaleStatus, "Uploading media to Render for 4K FFmpeg upscaling...");
+
+    try {
+      const formData = new FormData();
+      formData.append("file", file);
+      formData.append("target_resolution", resKey);
+      formData.append("sharpen", sharpen);
+
+      const resp = await fetch(`${getEngineUrl()}/api/upscale`, {
+        method: "POST",
+        body: formData,
+      });
+      if (!resp.ok) {
+        throw new Error(await readErrorDetail(resp, `Upscale failed (HTTP ${resp.status}).`));
+      }
+      const { job_id: jobId } = await resp.json();
+
+      upscaleState.pollTimer = setInterval(async () => {
+        try {
+          const jobResp = await fetch(`${getEngineUrl()}/api/jobs/${jobId}`);
+          if (!jobResp.ok) {
+            throw new Error(await readErrorDetail(jobResp, `Status error (HTTP ${jobResp.status}).`));
+          }
+          const job = await jobResp.json();
+          const pct = Math.max(15, Math.min(100, Number(job.percent || 40)));
+          if (upscaleProgressFill) upscaleProgressFill.style.width = `${pct}%`;
+          if (upscaleProgressPct) upscaleProgressPct.textContent = `${pct.toFixed(0)}%`;
+          if (upscaleProgressStatus) upscaleProgressStatus.textContent = `Render: ${job.status}`;
+
+          if (job.status === "completed") {
+            clearInterval(upscaleState.pollTimer);
+            upscaleState.pollTimer = null;
+            if (upscaleStartBtn) upscaleStartBtn.disabled = false;
+            const fileUrl = `${getEngineUrl()}/api/file/${jobId}`;
+            if (upscaleResultMeta) upscaleResultMeta.textContent = `${resKey.toUpperCase()} · Render Cloud · ${job.filename}`;
+            if (isImage && upscalePreviewImg && upscalePreviewEmpty) {
+              upscalePreviewImg.src = fileUrl;
+              upscalePreviewImg.hidden = false;
+              upscalePreviewEmpty.hidden = true;
+            }
+            if (upscaleSaveLink) {
+              upscaleSaveLink.href = fileUrl;
+              upscaleSaveLink.download = job.filename || `upscaled_${resKey}`;
+              upscaleSaveLink.hidden = false;
+              upscaleSaveLink.click();
+            }
+            setStatus(upscaleStatus, `Render ${resKey.toUpperCase()} upscale complete!`, "success");
+          } else if (job.status === "error" || job.status === "cancelled") {
+            clearInterval(upscaleState.pollTimer);
+            upscaleState.pollTimer = null;
+            if (upscaleStartBtn) upscaleStartBtn.disabled = false;
+            setStatus(upscaleStatus, job.error || "Render upscaling failed.", "error");
+          }
+        } catch (pollErr) {
+          clearInterval(upscaleState.pollTimer);
+          upscaleState.pollTimer = null;
+          if (upscaleStartBtn) upscaleStartBtn.disabled = false;
+          setStatus(upscaleStatus, `Status error: ${pollErr.message}`, "error");
+        }
+      }, 700);
+    } catch (err) {
+      if (upscaleStartBtn) upscaleStartBtn.disabled = false;
+      setStatus(upscaleStatus, `Render upscale error: ${err.message}`, "error");
+    }
+  });
+
   updateCliCommand();
   checkEngine(false);
 })();

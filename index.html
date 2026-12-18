@@ -24,8 +24,8 @@
       <nav class="nav-links" id="nav-links" aria-label="Primary navigation">
         <a href="#downloader">YouTube Search</a>
         <a href="#media-studio">FFmpeg Studio</a>
+        <a href="#upscaler">4K Upscaler</a>
         <a href="#ai-tools">AI Tools</a>
-        <a href="#features">Features</a>
         <a href="#contact">Get Started</a>
       </nav>
 
@@ -385,6 +385,98 @@ jobs:
       </div>
     </section>
 
+    <section class="section section-alt" id="upscaler">
+      <div class="container">
+        <div class="section-header">
+          <p class="eyebrow">2-Mode 4K Upscaler</p>
+          <h2>Upscale Images &amp; Videos to 4K UHD (3840×2160)</h2>
+          <p class="section-sub">
+            Choose <strong>Mode 1 (Render Cloud)</strong> for server-side FFmpeg 4K Lanczos + Detail Enhance, or <strong>Mode 2 (Your System GPU/CPU)</strong> to upscale locally in your browser with WebGL2 GPU shaders.
+          </p>
+        </div>
+
+        <div class="studio-grid">
+          <form class="card inspector-panel" id="upscale-form">
+            <div class="chip-section">
+              <span class="chip-label">Processing Mode</span>
+              <div class="chip-group" id="upscale-mode-chips" role="radiogroup" aria-label="Upscaling Mode">
+                <button type="button" class="chip active" data-upscale-mode="render">Mode 1: Render Cloud</button>
+                <button type="button" class="chip" data-upscale-mode="local">Mode 2: User System (GPU / CPU)</button>
+              </div>
+              <p class="engine-sub" id="upscale-mode-desc">
+                Uploads media to Render (max 100 MB) and upscales with FFmpeg Lanczos + Detail Enhance.
+              </p>
+            </div>
+
+            <div class="form-row" id="upscale-hw-row" hidden>
+              <label for="upscale-compute">User System Hardware</label>
+              <select id="upscale-compute">
+                <option value="auto" selected>Auto (GPU WebGL2 first, CPU fallback)</option>
+                <option value="gpu">Force GPU (WebGL2 Bicubic + Edge Shader)</option>
+                <option value="cpu">Force CPU (Canvas2D + Unsharp Filter)</option>
+              </select>
+              <span class="panel-hint" id="upscale-hw-info"></span>
+            </div>
+
+            <div class="form-row">
+              <label for="upscale-file">Choose Image or Video</label>
+              <input type="file" id="upscale-file" accept="image/png,image/jpeg,image/webp,video/mp4,video/webm,video/quicktime,.mkv,.avi,.m4v" required />
+            </div>
+
+            <div class="builder-row-2">
+              <div class="form-row">
+                <label for="upscale-res">Target Resolution</label>
+                <select id="upscale-res">
+                  <option value="4k" selected>4K UHD (3840×2160)</option>
+                  <option value="2k">2K QHD (2560×1440)</option>
+                </select>
+              </div>
+
+              <div class="form-row">
+                <label for="upscale-sharpen">Edge Detail Enhance</label>
+                <select id="upscale-sharpen">
+                  <option value="medium" selected>Medium (Balanced)</option>
+                  <option value="low">Low (Natural)</option>
+                  <option value="high">High (Crisp Edges)</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="dl-action-row">
+              <button type="submit" class="btn btn-primary" id="upscale-start-btn">Start 4K Upscale</button>
+              <button type="button" class="btn btn-secondary" id="upscale-cancel-btn" hidden>Cancel</button>
+              <a href="#" class="btn btn-primary" id="upscale-save-link" hidden download>Download 4K Result</a>
+            </div>
+
+            <div class="progress-card" id="upscale-progress-wrap" hidden>
+              <div class="progress-top">
+                <span id="upscale-progress-status">Starting...</span>
+                <strong id="upscale-progress-pct">0%</strong>
+              </div>
+              <div class="progress-track">
+                <div class="progress-fill" id="upscale-progress-fill" style="width: 0%"></div>
+              </div>
+            </div>
+            <p class="form-status" id="upscale-status" role="status" aria-live="polite"></p>
+          </form>
+
+          <div class="card inspector-panel">
+            <div class="panel-head">
+              <h3>Upscaled Preview &amp; Info</h3>
+              <span class="panel-hint" id="upscale-result-meta">Waiting for file</span>
+            </div>
+            <div class="upscale-preview-box" id="upscale-preview-box">
+              <img id="upscale-preview-img" src="" alt="Upscaled preview" hidden />
+              <div class="empty-state" id="upscale-preview-empty">
+                Select an image or video and click <strong>Start 4K Upscale</strong>.<br />
+                Images preview directly here; videos export as MP4 (Render) or WebM (User GPU/CPU).
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <section class="section" id="features">
       <div class="container">
         <div class="section-header">
@@ -540,6 +632,7 @@ jobs:
     </div>
   </footer>
 
+  <script src="upscaler.js"></script>
   <script src="script.js"></script>
 </body>
 </html>

@@ -105,12 +105,19 @@ STREAM_MODES = {
     "Audio Only": "audio_only",
 }
 
+ALLOWED_IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
 ALLOWED_MEDIA_EXTENSIONS = {
     ".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v",
     ".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg",
 }
 MEDIA_OPERATIONS = {"trim", "extract-mp3", "compress", "mute", "convert-mp4"}
 AI_MODES = {"titles-tags", "description-chapters", "hook-outline"}
+UPSCALE_TARGETS = {"2k": (2560, 1440), "4k": (3840, 2160)}
+UPSCALE_SHARPEN = {
+    "low": "unsharp=3:3:0.45:3:3:0.2",
+    "medium": "unsharp=5:5:0.85:3:3:0.35",
+    "high": "unsharp=5:5:1.2:5:5:0.5",
+}
 
 _JOB_ID_RE = re.compile(r"^[a-f0-9]{12}$")
 _VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
@@ -672,6 +679,60 @@ def _execute_media_job(
         _WORK_SEMAPHORE.release()
 
 
+def _execute_upscale_job(
+    job_id: str,
+    src_path: Path,
+    is_image: bool,
+    target_resolution: str,
+    sharpen: str,
+) -> None:
+    job_dir = src_path.parent
+    if not _WORK_SEMAPHORE.acquire(timeout=120):
+        shutil.rmtree(job_dir, ignore_errors=True)
+        _update_job(job_id, status="error", error="Server is busy. Please try again in a minute.")
+        return
+
+    try:
+        if not _ffmpeg_available():
+            raise RuntimeError("FFmpeg is not installed on the backend server.")
+
+        max_w, max_h = UPSCALE_TARGETS[target_resolution]
+        unsharp_filter = UPSCALE_SHARPEN[sharpen]
+        safe_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", src_path.stem).strip("._") or "upscaled"
+        out_ext = ".png" if is_image else ".mp4"
+        dst_path = job_dir / f"{safe_stem}_{target_resolution}{out_ext}"
+
+        _update_job(job_id, status="processing", percent=40.0, filename=dst_path.name)
+        vf = (
+            f"scale={max_w}:{max_h}:force_original_aspect_ratio=decrease:flags=lanczos,"
+            f"pad=ceil(iw/2)*2:ceil(ih/2)*2,"
+            f"{unsharp_filter}"
+        )
+        cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", str(src_path), "-vf", vf]
+        if is_image:
+            cmd.extend(["-frames:v", "1", str(dst_path)])
+        else:
+            cmd.extend([
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
+                "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart",
+                str(dst_path),
+            ])
+
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=240, check=False)
+        if proc.returncode != 0 or not dst_path.is_file():
+            err_line = (proc.stderr or "FFmpeg upscaling failed.").strip().splitlines()[-1][:240]
+            raise RuntimeError(err_line)
+
+        src_path.unlink(missing_ok=True)
+        _mark_completed(job_id, dst_path)
+    except Exception as exc:  # noqa: BLE001
+        shutil.rmtree(job_dir, ignore_errors=True)
+        _update_job(job_id, status="error", error=str(exc)[:240])
+        logger.warning("Upscale job %s failed: %s", job_id, exc)
+    finally:
+        _WORK_SEMAPHORE.release()
+
+
 async def _cleanup_loop() -> None:
     while True:
         await asyncio.sleep(60)
@@ -813,24 +874,10 @@ def start_download(payload: DownloadRequest, request: Request) -> dict[str, str]
     return {"job_id": job_id}
 
 
-@app.post("/api/media/process", status_code=202)
-async def process_uploaded_media(
-    request: Request,
-    file: UploadFile = File(...),
-    operation: str = Form("trim"),
-    trim_start: str = Form(""),
-    trim_end: str = Form(""),
-    target_height: int = Form(720),
-) -> dict[str, str]:
-    _enforce_rate_limit(_MEDIA_BUCKETS, _client_ip(request), MEDIA_RATE_LIMIT, 600, "FFmpeg studio")
-    if operation not in MEDIA_OPERATIONS:
-        raise HTTPException(status_code=400, detail="Unsupported media operation.")
-    if target_height not in {480, 720, 1080}:
-        raise HTTPException(status_code=400, detail="Target height must be 480, 720, or 1080.")
-
-    original_name = Path(file.filename or "upload.mp4").name
+async def _save_upload_to_job(file: UploadFile, allowed_exts: set[str]) -> tuple[str, Path, str]:
+    original_name = Path(file.filename or "upload.bin").name
     ext = Path(original_name).suffix.lower()
-    if ext not in ALLOWED_MEDIA_EXTENSIONS:
+    if ext not in allowed_exts:
         raise HTTPException(status_code=400, detail=f"Unsupported file extension '{ext}'.")
 
     job_id = uuid.uuid4().hex[:12]
@@ -874,10 +921,54 @@ async def process_uploaded_media(
             "cancelled": False,
             "created_at": time.time(),
         }
+    return job_id, src_path, ext
 
+
+@app.post("/api/media/process", status_code=202)
+async def process_uploaded_media(
+    request: Request,
+    file: UploadFile = File(...),
+    operation: str = Form("trim"),
+    trim_start: str = Form(""),
+    trim_end: str = Form(""),
+    target_height: int = Form(720),
+) -> dict[str, str]:
+    _enforce_rate_limit(_MEDIA_BUCKETS, _client_ip(request), MEDIA_RATE_LIMIT, 600, "FFmpeg studio")
+    if operation not in MEDIA_OPERATIONS:
+        raise HTTPException(status_code=400, detail="Unsupported media operation.")
+    if target_height not in {480, 720, 1080}:
+        raise HTTPException(status_code=400, detail="Target height must be 480, 720, or 1080.")
+
+    job_id, src_path, _ = await _save_upload_to_job(file, ALLOWED_MEDIA_EXTENSIONS)
     threading.Thread(
         target=_execute_media_job,
         args=(job_id, src_path, operation, trim_start.strip(), trim_end.strip(), target_height),
+        daemon=True,
+    ).start()
+    return {"job_id": job_id}
+
+
+@app.post("/api/upscale", status_code=202)
+async def upscale_media(
+    request: Request,
+    file: UploadFile = File(...),
+    target_resolution: str = Form("4k"),
+    sharpen: str = Form("medium"),
+) -> dict[str, str]:
+    _enforce_rate_limit(_MEDIA_BUCKETS, _client_ip(request), MEDIA_RATE_LIMIT, 600, "4K upscaler")
+    res_key = target_resolution.lower().strip()
+    sharp_key = sharpen.lower().strip()
+    if res_key not in UPSCALE_TARGETS:
+        raise HTTPException(status_code=400, detail="Target resolution must be '2k' or '4k'.")
+    if sharp_key not in UPSCALE_SHARPEN:
+        raise HTTPException(status_code=400, detail="Sharpen level must be 'low', 'medium', or 'high'.")
+
+    allowed = ALLOWED_IMAGE_EXTENSIONS | {".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v"}
+    job_id, src_path, ext = await _save_upload_to_job(file, allowed)
+    is_image = ext in ALLOWED_IMAGE_EXTENSIONS
+    threading.Thread(
+        target=_execute_upscale_job,
+        args=(job_id, src_path, is_image, res_key, sharp_key),
         daemon=True,
     ).start()
     return {"job_id": job_id}
