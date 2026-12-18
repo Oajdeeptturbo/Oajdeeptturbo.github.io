@@ -1048,7 +1048,14 @@ async def ai_generate(payload: AiGenerateRequest, request: Request) -> dict[str,
                 json={"contents": [{"parts": [{"text": prompts[payload.mode]}]}]},
             )
         if resp.status_code >= 400:
-            raise HTTPException(status_code=502, detail=f"Gemini API returned HTTP {resp.status_code}.")
+            err_msg = f"Gemini API returned HTTP {resp.status_code}."
+            try:
+                err_detail = (resp.json().get("error") or {}).get("message")
+                if err_detail:
+                    err_msg = f"Gemini API ({resp.status_code}): {str(err_detail)[:220]}"
+            except Exception:  # noqa: BLE001
+                pass
+            raise HTTPException(status_code=502, detail=err_msg)
         data = resp.json()
         candidates = data.get("candidates") or []
         parts = ((candidates[0].get("content") or {}).get("parts") or []) if candidates else []
