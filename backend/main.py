@@ -455,9 +455,10 @@ def _execute_download(
             opts["force_keyframes_at_cuts"] = True
 
         client_strategies: list[Optional[list[str]]] = [
-            ["android_vr", "ios", "mweb"],
-            ["tv", "web_safari", "web"],
             None,
+            ["web", "web_safari"],
+            ["tv", "web_embedded"],
+            ["android_vr", "ios", "mweb"],
         ]
         info: Any = None
         last_exc: Optional[Exception] = None
@@ -596,6 +597,7 @@ def health() -> dict[str, Any]:
         "engine": "gcp-fastapi-yt-dlp",
         "yt_dlp_version": getattr(yt_dlp.version, "__version__", "unknown"),
         "ffmpeg_available": _ffmpeg_available(),
+        "js_runtimes": list(_detect_js_runtimes().keys()),
         "active_downloads": active,
         "max_concurrent_downloads": MAX_CONCURRENT_DOWNLOADS,
         "max_filesize_mb": MAX_FILESIZE_MB,
