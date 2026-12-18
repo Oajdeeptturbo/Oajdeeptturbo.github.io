@@ -6,6 +6,10 @@
   const navLinks = document.getElementById("nav-links");
   const yearSpan = document.getElementById("year");
 
+  // Set this to your deployed Google Cloud HTTPS backend URL (e.g. "https://34.x.x.x.sslip.io").
+  const CLOUD_BACKEND_URL = "";
+  const BACKEND_STORAGE_KEY = "novalaunch_backend_url";
+
   if (yearSpan) {
     yearSpan.textContent = String(new Date().getFullYear());
   }
@@ -101,7 +105,7 @@
     contactForm.reset();
   });
 
-  // YT Unlocked Web Studio (Search, Select & Download + yt-dlp CLI fallback)
+  // YT Unlocked Web Studio (24/7 Google Cloud FastAPI + yt-dlp + FFmpeg backend)
   const engineDot = document.getElementById("engine-dot");
   const engineTitle = document.getElementById("engine-status-title");
   const engineSub = document.getElementById("engine-status-sub");
@@ -149,7 +153,28 @@
     pollTimer: null,
   };
 
-  const getEngineUrl = () => (engineUrlInput?.value.trim() || "http://127.0.0.1:8765").replace(/\/+$/, "");
+  if (engineUrlInput) {
+    const stored = localStorage.getItem(BACKEND_STORAGE_KEY) || "";
+    engineUrlInput.value = CLOUD_BACKEND_URL || stored;
+  }
+
+  const getEngineUrl = () => {
+    const raw = (engineUrlInput?.value.trim() || CLOUD_BACKEND_URL || "").replace(/\/+$/, "");
+    return raw;
+  };
+
+  const isAllowedBackendUrl = (url) => {
+    if (!url) return false;
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol === "https:") return true;
+      // Allow plain HTTP only for local dev testing on loopback.
+      const isLoopback = parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost";
+      return parsed.protocol === "http:" && isLoopback;
+    } catch {
+      return false;
+    }
+  };
 
   const setSearchMessage = (text, kind = "") => {
     if (!searchStatus) return;
@@ -160,6 +185,20 @@
   const extractYoutubeId = (text) => {
     const match = text.match(/(?:v=|youtu\.be\/|\/shorts\/|\/embed\/)([A-Za-z0-9_-]{11})/);
     return match ? match[1] : null;
+  };
+
+  const parseTimestampSec = (value) => {
+    const cleaned = value.trim();
+    if (!cleaned) return null;
+    if (/^\d+(\.\d+)?$/.test(cleaned)) return Number(cleaned);
+    const parts = cleaned.split(":");
+    if (parts.length === 2 && parts.every((p) => /^\d+(\.\d+)?$/.test(p))) {
+      return Number(parts[0]) * 60 + Number(parts[1]);
+    }
+    if (parts.length === 3 && parts.every((p) => /^\d+(\.\d+)?$/.test(p))) {
+      return Number(parts[0]) * 3600 + Number(parts[1]) * 60 + Number(parts[2]);
+    }
+    return Number.NaN;
   };
 
   const quoteArg = (value) => `"${value.replace(/"/g, '\\"')}"`;
@@ -288,34 +327,75 @@
     });
   };
 
-  const checkEngine = async () => {
+  const checkEngine = async (saveIfManual = false) => {
     const base = getEngineUrl();
+    if (!base) {
+      state.engineOnline = false;
+      if (engineDot) engineDot.className = "engine-dot offline";
+      if (engineTitle) engineTitle.textContent = "Google Cloud Backend Not Linked Yet";
+      if (engineSub) {
+        engineSub.textContent =
+          "Deploy backend/ to your Google Cloud e2-micro VM and paste its HTTPS URL (or set CLOUD_BACKEND_URL in script.js).";
+      }
+      return;
+    }
+
+    if (!isAllowedBackendUrl(base)) {
+      state.engineOnline = false;
+      if (engineDot) engineDot.className = "engine-dot offline";
+      if (engineTitle) engineTitle.textContent = "HTTPS Backend URL Required";
+      if (engineSub) {
+        engineSub.textContent = "Use an https:// URL (e.g. https://your-vm-ip.sslip.io) so GitHub Pages can connect securely.";
+      }
+      return;
+    }
+
+    if (saveIfManual && base !== CLOUD_BACKEND_URL) {
+      localStorage.setItem(BACKEND_STORAGE_KEY, base);
+    }
+
     try {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 2500);
+      const timer = setTimeout(() => controller.abort(), 4500);
       const resp = await fetch(`${base}/api/health`, { signal: controller.signal });
       clearTimeout(timer);
-      if (!resp.ok) throw new Error("Unhealthy response");
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const data = await resp.json();
-      state.engineOnline = true;
+      state.engineOnline = Boolean(data.ok);
       if (engineDot) engineDot.className = "engine-dot online";
-      if (engineTitle) engineTitle.textContent = "Local yt-dlp Engine Connected";
+      if (engineTitle) engineTitle.textContent = "Google Cloud Backend Connected (24/7)";
       if (engineSub) {
         const ff = data.ffmpeg_available ? "FFmpeg ready" : "FFmpeg missing";
-        engineSub.textContent = `${data.engine} (yt-dlp ${data.yt_dlp_version}) · ${ff} at ${base}`;
+        const cap = data.max_filesize_mb ? `Max ${data.max_filesize_mb} MB` : "";
+        engineSub.textContent = [
+          `yt-dlp ${data.yt_dlp_version || ""}`.trim(),
+          ff,
+          cap,
+          base,
+        ]
+          .filter(Boolean)
+          .join(" · ");
       }
     } catch {
       state.engineOnline = false;
       if (engineDot) engineDot.className = "engine-dot offline";
-      if (engineTitle) engineTitle.textContent = "Local yt-dlp Engine Offline";
+      if (engineTitle) engineTitle.textContent = "Google Cloud Backend Unreachable";
       if (engineSub) {
-        engineSub.textContent =
-          "Run `python yt_web_bridge.py` locally for live search & downloads, or use the YT Unlocked app / CLI command below.";
+        engineSub.textContent = `Could not reach ${base}/api/health. Check that the VM, Caddy HTTPS, and systemd service are running.`;
       }
     }
   };
 
-  reconnectBtn?.addEventListener("click", checkEngine);
+  reconnectBtn?.addEventListener("click", () => checkEngine(true));
+
+  const readErrorDetail = async (resp, fallbackText) => {
+    try {
+      const data = await resp.json();
+      return data.detail || data.error || fallbackText;
+    } catch {
+      return fallbackText;
+    }
+  };
 
   searchForm?.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -338,7 +418,7 @@
           video_id: vid,
           title: `YouTube Video (${vid})`,
           url: `https://www.youtube.com/watch?v=${vid}`,
-          channel: "Direct URL (local engine offline)",
+          channel: "Direct URL (cloud backend offline)",
           duration_text: "Ready for CLI",
           view_count_text: "",
           thumbnail_url: `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`,
@@ -347,12 +427,12 @@
         renderResults(state.results);
         selectVideo(directItem);
         setSearchMessage(
-          "Video URL loaded. Start yt_web_bridge.py for browser downloads, or copy the yt-dlp command below.",
+          "Video URL loaded. Connect the Google Cloud HTTPS backend above for live downloads, or copy the CLI command below.",
           "success"
         );
       } else {
         setSearchMessage(
-          "Local engine is offline. Start `python yt_web_bridge.py` to search YouTube here, or copy the CLI command below.",
+          "Google Cloud backend is not connected yet. Connect your HTTPS backend URL above, or copy the CLI command below.",
           "error"
         );
       }
@@ -360,7 +440,7 @@
     }
 
     if (searchBtn) searchBtn.disabled = true;
-    setSearchMessage("Searching YouTube...");
+    setSearchMessage("Searching YouTube via Google Cloud backend...");
 
     try {
       const resp = await fetch(`${getEngineUrl()}/api/search`, {
@@ -368,14 +448,15 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ query, max_results: 10 }),
       });
+      if (!resp.ok) {
+        throw new Error(await readErrorDetail(resp, `Search failed (HTTP ${resp.status}).`));
+      }
       const data = await resp.json();
-      if (!resp.ok) throw new Error(data.error || "Search failed.");
-
       state.results = data.results || [];
       renderResults(state.results);
       if (state.results.length > 0) {
         selectVideo(state.results[0]);
-        setSearchMessage(`Found ${state.results.length} videos. Click any card and press Download Selected.`, "success");
+        setSearchMessage(`Found ${state.results.length} videos. Select a card and press Download Selected.`, "success");
       } else {
         setSearchMessage("No results found.", "error");
       }
@@ -424,13 +505,28 @@
       return;
     }
 
+    const trimStart = ytStartInput?.value.trim() || "";
+    const trimEnd = ytEndInput?.value.trim() || "";
+    if (trimStart || trimEnd) {
+      const startSec = trimStart ? parseTimestampSec(trimStart) : 0;
+      const endSec = trimEnd ? parseTimestampSec(trimEnd) : null;
+      if (Number.isNaN(startSec) || (trimEnd && (endSec === null || Number.isNaN(endSec)))) {
+        setSearchMessage("Invalid trim timestamp. Use SS, MM:SS, or HH:MM:SS.", "error");
+        return;
+      }
+      if (endSec === null || endSec <= startSec) {
+        setSearchMessage("When trimming, provide a Trim End greater than Trim Start.", "error");
+        return;
+      }
+    }
+
     if (!state.engineOnline) {
       await checkEngine();
     }
 
     if (!state.engineOnline) {
       setSearchMessage(
-        "Start `python yt_web_bridge.py` locally to download from this page, or download the YT Unlocked desktop app above.",
+        "Connect the Google Cloud HTTPS backend above to download in-browser, or use YT Unlocked / the CLI command.",
         "error"
       );
       return;
@@ -443,7 +539,7 @@
     if (downloadBtn) downloadBtn.disabled = true;
     if (progressFill) progressFill.style.width = "0%";
     if (progressPct) progressPct.textContent = "0%";
-    if (progressStatus) progressStatus.textContent = "Starting yt-dlp...";
+    if (progressStatus) progressStatus.textContent = "Starting yt-dlp on Google Cloud...";
 
     try {
       const resp = await fetch(`${getEngineUrl()}/api/download`, {
@@ -453,19 +549,23 @@
           url: targetUrl,
           quality: state.quality,
           stream_mode: state.streamMode,
-          trim_start: ytStartInput?.value.trim() || "",
-          trim_end: ytEndInput?.value.trim() || "",
+          trim_start: trimStart,
+          trim_end: trimEnd,
         }),
       });
+      if (!resp.ok) {
+        throw new Error(await readErrorDetail(resp, `Could not start download (HTTP ${resp.status}).`));
+      }
       const data = await resp.json();
-      if (!resp.ok) throw new Error(data.error || "Could not start download.");
 
       state.activeJobId = data.job_id;
       state.pollTimer = setInterval(async () => {
         try {
           const jobResp = await fetch(`${getEngineUrl()}/api/jobs/${state.activeJobId}`);
+          if (!jobResp.ok) {
+            throw new Error(await readErrorDetail(jobResp, `Job status error (HTTP ${jobResp.status}).`));
+          }
           const job = await jobResp.json();
-          if (!jobResp.ok) throw new Error(job.error || "Job status error.");
 
           const pct = Math.max(0, Math.min(100, Number(job.percent || 0)));
           if (progressFill) progressFill.style.width = `${pct}%`;
@@ -478,12 +578,12 @@
             stopPolling();
             if (downloadBtn) downloadBtn.disabled = false;
             if (cancelBtn) cancelBtn.hidden = true;
-            if (progressStatus) progressStatus.textContent = `Saved to ${job.output_dir || "local folder"}`;
+            if (progressStatus) progressStatus.textContent = "Ready to download from Google Cloud";
             if (saveLink) {
               saveLink.href = `${getEngineUrl()}/api/file/${state.activeJobId}`;
               saveLink.hidden = false;
             }
-            setSearchMessage("Download complete! Saved locally and ready via Save File.", "success");
+            setSearchMessage("Processing complete! Click Save File to download to your device.", "success");
           } else if (job.status === "error" || job.status === "cancelled") {
             stopPolling();
             if (downloadBtn) downloadBtn.disabled = false;
@@ -496,7 +596,7 @@
           if (cancelBtn) cancelBtn.hidden = true;
           setSearchMessage(`Status error: ${pollErr.message}`, "error");
         }
-      }, 500);
+      }, 600);
     } catch (err) {
       if (downloadBtn) downloadBtn.disabled = false;
       if (cancelBtn) cancelBtn.hidden = true;
@@ -529,5 +629,5 @@
   });
 
   updateCliCommand();
-  checkEngine();
+  checkEngine(false);
 })();

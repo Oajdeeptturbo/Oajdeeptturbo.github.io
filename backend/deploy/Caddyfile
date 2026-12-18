@@ -1,0 +1,20 @@
+# Replace {$API_DOMAIN} with your custom domain, DuckDNS subdomain, or <VM_IP>.sslip.io
+# Caddy automatically provisions and renews Let's Encrypt HTTPS certificates.
+{$API_DOMAIN} {
+	encode gzip
+
+	header {
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	request_body {
+		max_size 64KB
+	}
+
+	reverse_proxy 127.0.0.1:8080 {
+		flush_interval -1
+	}
+}

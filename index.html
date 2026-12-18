@@ -108,16 +108,16 @@ jobs:
           <p class="eyebrow">YouTube Video Downloader</p>
           <h2>YT Unlocked Web Studio — Search, Select &amp; Download</h2>
           <p class="section-sub">
-            Search YouTube videos, pick Stream Mode &amp; Quality (720p–4K), trim timestamps, and download directly via your local <code>yt-dlp</code> engine or download the standalone app.
+            Search YouTube videos, pick Stream Mode &amp; Quality (720p–4K), trim timestamps, and download directly via the 24/7 Google Cloud <code>yt-dlp</code> + FFmpeg backend or grab the standalone desktop app.
           </p>
         </div>
 
         <article class="card dl-banner">
           <div class="dl-banner-copy">
             <span class="badge badge-inline">App Downloads · Powered by yt-dlp &amp; FFmpeg</span>
-            <h3>Get YT Unlocked Desktop &amp; Local Web Bridge</h3>
+            <h3>YT Unlocked Desktop &amp; 24/7 Cloud Engine</h3>
             <p>
-              GitHub Pages hosts this static web interface at <a href="https://oajdeeptturbo.github.io/" class="inline-link" target="_blank" rel="noopener noreferrer">https://oajdeeptturbo.github.io/</a>. Download the standalone desktop app or run the companion <code>yt_web_bridge.py</code> script locally to enable live search and downloads right in this page.
+              GitHub Pages hosts this static web interface at <a href="https://oajdeeptturbo.github.io/" class="inline-link" target="_blank" rel="noopener noreferrer">https://oajdeeptturbo.github.io/</a>, connected via HTTPS to a Google Cloud Compute Engine (<code>e2-micro</code>) backend running FastAPI, <code>yt-dlp</code>, and FFmpeg.
             </p>
           </div>
           <div class="dl-actions">
@@ -159,14 +159,14 @@ jobs:
           <div class="engine-status-wrap">
             <span class="engine-dot" id="engine-dot" aria-hidden="true"></span>
             <div>
-              <strong id="engine-status-title">Checking local yt-dlp engine...</strong>
-              <p class="engine-sub" id="engine-status-sub">Connecting to local companion bridge at <code>http://127.0.0.1:8765</code></p>
+              <strong id="engine-status-title">Checking Google Cloud backend...</strong>
+              <p class="engine-sub" id="engine-status-sub">Connecting to 24/7 HTTPS FastAPI + yt-dlp + FFmpeg backend</p>
             </div>
           </div>
           <div class="engine-controls">
-            <label class="sr-only" for="engine-url">Local Engine URL</label>
-            <input type="url" id="engine-url" value="http://127.0.0.1:8765" aria-label="Local Engine URL" />
-            <button type="button" class="btn btn-sm btn-secondary" id="reconnect-engine">Reconnect</button>
+            <label class="sr-only" for="engine-url">Cloud Backend HTTPS URL</label>
+            <input type="url" id="engine-url" value="" placeholder="https://your-gcp-backend.sslip.io" aria-label="Cloud Backend HTTPS URL" />
+            <button type="button" class="btn btn-sm btn-secondary" id="reconnect-engine">Connect</button>
           </div>
         </div>
 
