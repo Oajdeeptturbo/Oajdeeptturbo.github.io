@@ -241,6 +241,15 @@ def _ffmpeg_available() -> bool:
     return shutil.which("ffmpeg") is not None
 
 
+def _detect_js_runtimes() -> dict[str, dict[str, str]]:
+    runtimes: dict[str, dict[str, str]] = {}
+    for name in ("node", "deno", "bun"):
+        found = shutil.which(name)
+        if found:
+            runtimes[name] = {"path": found}
+    return runtimes
+
+
 def _friendly_ytdlp_error(exc: Exception) -> str:
     msg = str(exc)
     lower = msg.lower()
@@ -427,7 +436,11 @@ def _execute_download(
             "format": _build_format_selector(height, mode, has_ffmpeg),
             "progress_hooks": [progress_hook],
             "postprocessor_hooks": [postprocessor_hook],
+            "remote_components": {"ejs:github"},
         }
+        js_runtimes = _detect_js_runtimes()
+        if js_runtimes:
+            opts["js_runtimes"] = js_runtimes
         if has_ffmpeg:
             if mode == "video_audio":
                 opts["merge_output_format"] = "mp4"
@@ -441,22 +454,58 @@ def _execute_download(
             opts["download_ranges"] = download_range_func(None, [trim_range])
             opts["force_keyframes_at_cuts"] = True
 
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(url, download=True)
-            if final_file is None or not final_file.is_file():
-                if info:
-                    prepared = Path(ydl.prepare_filename(info))
-                    for candidate in (
-                        prepared.with_suffix(".mp3") if mode == "audio_only" else prepared.with_suffix(".mp4"),
-                        prepared,
-                    ):
-                        if candidate.is_file():
-                            final_file = candidate
-                            break
-                if final_file is None:
-                    files = [p for p in job_dir.iterdir() if p.is_file() and not p.name.endswith(".part")]
-                    if files:
-                        final_file = max(files, key=lambda p: p.stat().st_size)
+        client_strategies: list[Optional[list[str]]] = [
+            ["android_vr", "ios", "mweb"],
+            ["tv", "web_safari", "web"],
+            None,
+        ]
+        info: Any = None
+        last_exc: Optional[Exception] = None
+        for idx, clients in enumerate(client_strategies):
+            attempt_opts = dict(opts)
+            if clients is not None:
+                attempt_opts["extractor_args"] = {"youtube": {"player_client": clients}}
+            try:
+                with yt_dlp.YoutubeDL(attempt_opts) as ydl:
+                    if idx > 0:
+                        try:
+                            ydl.cache.remove()
+                        except Exception:  # noqa: BLE001
+                            pass
+                    info = ydl.extract_info(url, download=True)
+                    if final_file is None or not final_file.is_file():
+                        if info:
+                            prepared = Path(ydl.prepare_filename(info))
+                            for candidate in (
+                                prepared.with_suffix(".mp3") if mode == "audio_only" else prepared.with_suffix(".mp4"),
+                                prepared,
+                            ):
+                                if candidate.is_file():
+                                    final_file = candidate
+                                    break
+                        if final_file is None:
+                            files = [p for p in job_dir.iterdir() if p.is_file() and not p.name.endswith(".part")]
+                            if files:
+                                final_file = max(files, key=lambda p: p.stat().st_size)
+                last_exc = None
+                break
+            except DownloadCancelled:
+                raise
+            except yt_dlp.utils.DownloadError as exc:
+                last_exc = exc
+                msg_low = str(exc).lower()
+                retryable = any(
+                    token in msg_low
+                    for token in ("player response", "403", "forbidden", "sign in to confirm", "bot")
+                )
+                if not retryable or idx == len(client_strategies) - 1:
+                    raise
+                for part in job_dir.glob("*.part"):
+                    part.unlink(missing_ok=True)
+                logger.info("Retrying %s with fallback client strategy (%d)", job_id, idx + 1)
+
+        if last_exc is not None:
+            raise last_exc
 
         if final_file is None or not final_file.is_file():
             raise RuntimeError("Download finished without an output file.")
