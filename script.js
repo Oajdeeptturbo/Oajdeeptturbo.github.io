@@ -942,9 +942,8 @@
   const refreshLocalHardwareBadge = () => {
     if (!upscaleHwInfo || !window.NovaUpscaler) return;
     const hw = window.NovaUpscaler.detectHardware();
-    upscaleHwInfo.textContent = hw.webgl2
-      ? `Detected: ${hw.gpuName} · ${hw.cores} CPU threads`
-      : `WebGL2 unavailable — will use ${hw.cores} CPU threads`;
+    const gpuTag = hw.webgpu ? `WebGPU + ${hw.gpuName}` : hw.webgl2 ? `WebGL2 + ${hw.gpuName}` : "CPU only";
+    upscaleHwInfo.textContent = `Detected: ${gpuTag} · ${hw.cores} CPU threads`;
   };
   refreshLocalHardwareBadge();
 
@@ -957,8 +956,8 @@
     if (upscaleHwRow) upscaleHwRow.hidden = !isLocal;
     if (upscaleModeDesc) {
       upscaleModeDesc.textContent = isLocal
-        ? "Runs 100% on your own GPU (WebGL2 Bicubic + Edge Shader) or CPU in-browser with zero file upload."
-        : "Uploads media to Render (max 100 MB) and upscales with FFmpeg Lanczos + Detail Enhance.";
+        ? "Runs Real-ESRGAN x4v3 AI directly on your browser GPU (WebGPU) or CPU (WASM), or download the native PC Video2X-style Python script below."
+        : "Uploads media to Render (max 100 MB) and runs tiled Real-ESRGAN x4v3 AI (images & short clips ≤6s; FFmpeg 4K for longer videos).";
     }
   });
 
@@ -1022,6 +1021,11 @@
               maxHeight: maxH,
               sharpen,
               computeMode,
+              onProgress: (pct) => {
+                if (upscaleProgressFill) upscaleProgressFill.style.width = `${pct}%`;
+                if (upscaleProgressPct) upscaleProgressPct.textContent = `${pct}%`;
+                if (upscaleProgressStatus) upscaleProgressStatus.textContent = "Running Real-ESRGAN AI locally...";
+              },
             })
           : await window.NovaUpscaler.upscaleVideo(file, {
               maxWidth: maxW,
@@ -1122,7 +1126,9 @@
             upscaleState.pollTimer = null;
             if (upscaleStartBtn) upscaleStartBtn.disabled = false;
             const fileUrl = `${getEngineUrl()}/api/file/${jobId}`;
-            if (upscaleResultMeta) upscaleResultMeta.textContent = `${resKey.toUpperCase()} · Render Cloud · ${job.filename}`;
+            const methodText = job.method || "Render Cloud";
+            if (upscaleResultMeta) upscaleResultMeta.textContent = `${resKey.toUpperCase()} · ${methodText} · ${job.filename}`;
+            if (upscaleProgressStatus) upscaleProgressStatus.textContent = `Done (${methodText})`;
             if (isImage && upscalePreviewImg && upscalePreviewEmpty) {
               upscalePreviewImg.src = fileUrl;
               upscalePreviewImg.hidden = false;

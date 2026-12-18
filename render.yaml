@@ -3,7 +3,7 @@ services:
     name: novalaunch-ytdlp-api
     runtime: docker
     dockerfilePath: ./backend/Dockerfile
-    dockerContext: ./backend
+    dockerContext: .
     plan: free
     healthCheckPath: /api/health
     envVars:
@@ -29,6 +29,8 @@ services:
         value: "6"
       - key: MAX_SEARCH_RESULTS
         value: "10"
+      - key: AI_UPSCALE_MODEL_PATH
+        value: /app/models/realesr-general-x4v3.onnx
       - key: GEMINI_MODEL
         value: gemini-2.5-flash
       - key: GEMINI_API_KEY

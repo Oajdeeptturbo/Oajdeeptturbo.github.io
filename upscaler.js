@@ -1,5 +1,52 @@
 (() => {
+  const ORT_CDN = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist";
+  const MODEL_URL = "./models/realesr-general-x4v3.onnx";
   const SHARPEN_STRENGTH = { low: 0.25, medium: 0.55, high: 0.9 };
+
+  let ortLoadPromise = null;
+  let ortSessions = {};
+
+  const loadOrt = () => {
+    if (window.ort) return Promise.resolve(window.ort);
+    if (ortLoadPromise) return ortLoadPromise;
+    ortLoadPromise = new Promise((resolve, reject) => {
+      const script = document.createElement("script");
+      script.src = `${ORT_CDN}/ort.webgpu.min.js`;
+      script.async = true;
+      script.onload = () => {
+        if (window.ort) {
+          window.ort.env.wasm.wasmPaths = `${ORT_CDN}/`;
+          resolve(window.ort);
+        } else {
+          reject(new Error("onnxruntime-web failed to initialize."));
+        }
+      };
+      script.onerror = () => reject(new Error("Could not load onnxruntime-web from CDN."));
+      document.head.appendChild(script);
+    });
+    return ortLoadPromise;
+  };
+
+  const getAiSession = async (computeMode) => {
+    const ort = await loadOrt();
+    const hasWebGpu = Boolean(navigator.gpu);
+    const providerKey = computeMode === "cpu" ? "wasm" : hasWebGpu ? "webgpu" : "wasm";
+    if (ortSessions[providerKey]) {
+      return { ort, ...ortSessions[providerKey] };
+    }
+
+    const providers = providerKey === "webgpu" ? ["webgpu", "wasm"] : ["wasm"];
+    const session = await ort.InferenceSession.create(MODEL_URL, {
+      executionProviders: providers,
+      graphOptimizationLevel: "all",
+    });
+    const label =
+      providerKey === "webgpu"
+        ? "Real-ESRGAN x4v3 AI (User GPU · WebGPU)"
+        : "Real-ESRGAN x4v3 AI (User CPU · WASM)";
+    ortSessions[providerKey] = { session, label };
+    return { ort, session, label };
+  };
 
   const VERT_SRC = `#version 300 es
     in vec2 aPos;
@@ -10,7 +57,6 @@
     }
   `;
 
-  // Bicubic Catmull-Rom + Contrast-Adaptive Edge Sharpening shader
   const FRAG_SRC = `#version 300 es
     precision highp float;
     uniform sampler2D uTex;
@@ -76,6 +122,7 @@
 
   const detectHardware = () => {
     const cores = navigator.hardwareConcurrency || 4;
+    const webgpu = Boolean(navigator.gpu);
     let webgl2 = false;
     let gpuName = "Browser GPU";
     try {
@@ -91,7 +138,7 @@
     } catch {
       webgl2 = false;
     }
-    return { webgl2, gpuName, cores };
+    return { webgpu, webgl2, gpuName, cores };
   };
 
   const createWebGLRenderer = (dstW, dstH) => {
@@ -196,40 +243,163 @@
     ctx.putImageData(img, 0, 0);
   };
 
-  const upscaleImage = async (file, { maxWidth = 3840, maxHeight = 2160, sharpen = "medium", computeMode = "auto" }) => {
-    const started = performance.now();
-    const bitmap = await createImageBitmap(file);
-    const { width: dstW, height: dstH } = fitTargetDimensions(bitmap.width, bitmap.height, maxWidth, maxHeight);
-    const sharpness = SHARPEN_STRENGTH[sharpen] ?? 0.55;
+  const runOnnxImage = async (bitmap, { maxWidth, maxHeight, computeMode, onProgress }) => {
+    const { ort, session, label } = await getAiSession(computeMode);
+    const inputName = session.inputNames[0];
+    const outputName = session.outputNames[0];
 
-    let backendUsed = "CPU (Canvas2D + Unsharp)";
-    let outputCanvas = null;
+    // Prepare source dimensions so 4x Real-ESRGAN lands at or under target 4K/2K size
+    const maxInW = Math.max(64, Math.floor(maxWidth / 4));
+    const maxInH = Math.max(64, Math.floor(maxHeight / 4));
+    let srcW = bitmap.width;
+    let srcH = bitmap.height;
+    if (srcW > maxInW || srcH > maxInH) {
+      const ratio = Math.min(maxInW / srcW, maxInH / srcH);
+      srcW = Math.max(2, Math.round(srcW * ratio));
+      srcH = Math.max(2, Math.round(srcH * ratio));
+    }
 
-    if (computeMode !== "cpu") {
-      const gpu = createWebGLRenderer(dstW, dstH);
-      if (gpu) {
-        gpu.draw(bitmap, bitmap.width, bitmap.height, sharpness * 1.4, true);
-        outputCanvas = gpu.canvas;
-        backendUsed = "GPU (WebGL2 Bicubic + Edge Sharpen)";
-      } else if (computeMode === "gpu") {
-        bitmap.close();
-        throw new Error("WebGL2 GPU is unavailable in this browser. Switch Hardware to Auto or CPU.");
+    const srcCanvas = document.createElement("canvas");
+    srcCanvas.width = srcW;
+    srcCanvas.height = srcH;
+    const srcCtx = srcCanvas.getContext("2d", { willReadFrequently: true });
+    srcCtx.drawImage(bitmap, 0, 0, srcW, srcH);
+
+    const outW = srcW * 4;
+    const outH = srcH * 4;
+    const outCanvas = document.createElement("canvas");
+    outCanvas.width = outW;
+    outCanvas.height = outH;
+    const outCtx = outCanvas.getContext("2d");
+
+    const tile = 160;
+    const pad = 8;
+    const tilesX = Math.ceil(srcW / tile);
+    const tilesY = Math.ceil(srcH / tile);
+    const totalTiles = Math.max(1, tilesX * tilesY);
+    let done = 0;
+
+    for (let ty = 0; ty < tilesY; ty += 1) {
+      for (let tx = 0; tx < tilesX; tx += 1) {
+        const x0 = tx * tile;
+        const y0 = ty * tile;
+        const x1 = Math.min(x0 + tile, srcW);
+        const y1 = Math.min(y0 + tile, srcH);
+
+        const px0 = Math.max(0, x0 - pad);
+        const py0 = Math.max(0, y0 - pad);
+        const px1 = Math.min(srcW, x1 + pad);
+        const py1 = Math.min(srcH, y1 + pad);
+        const pw = px1 - px0;
+        const ph = py1 - py0;
+
+        const imgData = srcCtx.getImageData(px0, py0, pw, ph).data;
+        const chw = new Float32Array(3 * pw * ph);
+        const plane = pw * ph;
+        for (let i = 0; i < plane; i += 1) {
+          chw[i] = imgData[i * 4] / 255.0;
+          chw[plane + i] = imgData[i * 4 + 1] / 255.0;
+          chw[plane * 2 + i] = imgData[i * 4 + 2] / 255.0;
+        }
+
+        const tensor = new ort.Tensor("float32", chw, [1, 3, ph, pw]);
+        const outputs = await session.run({ [inputName]: tensor });
+        const pred = outputs[outputName].data;
+        const outPw = pw * 4;
+        const outPh = ph * 4;
+        const outPlane = outPw * outPh;
+
+        const tileImg = new ImageData(outPw, outPh);
+        const dst = tileImg.data;
+        for (let i = 0; i < outPlane; i += 1) {
+          const r = pred[i] * 255.0;
+          const g = pred[outPlane + i] * 255.0;
+          const b = pred[outPlane * 2 + i] * 255.0;
+          dst[i * 4] = r < 0 ? 0 : r > 255 ? 255 : r;
+          dst[i * 4 + 1] = g < 0 ? 0 : g > 255 ? 255 : g;
+          dst[i * 4 + 2] = b < 0 ? 0 : b > 255 ? 255 : b;
+          dst[i * 4 + 3] = 255;
+        }
+
+        const tmp = document.createElement("canvas");
+        tmp.width = outPw;
+        tmp.height = outPh;
+        tmp.getContext("2d").putImageData(tileImg, 0, 0);
+
+        const cropX = (x0 - px0) * 4;
+        const cropY = (y0 - py0) * 4;
+        const cropW = (x1 - x0) * 4;
+        const cropH = (y1 - y0) * 4;
+        outCtx.drawImage(tmp, cropX, cropY, cropW, cropH, x0 * 4, y0 * 4, cropW, cropH);
+
+        done += 1;
+        if (onProgress) {
+          onProgress(Math.round((done / totalTiles) * 95));
+        }
       }
     }
 
-    if (!outputCanvas) {
-      const canvas = document.createElement("canvas");
-      canvas.width = dstW;
-      canvas.height = dstH;
-      const ctx = canvas.getContext("2d", { willReadFrequently: true });
-      ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = "high";
-      ctx.drawImage(bitmap, 0, 0, dstW, dstH);
-      cpuUnsharp(ctx, dstW, dstH, sharpness);
-      outputCanvas = canvas;
+    let finalCanvas = outCanvas;
+    if (outW < maxWidth && outH < maxHeight) {
+      const fitted = fitTargetDimensions(outW, outH, maxWidth, maxHeight);
+      const resized = document.createElement("canvas");
+      resized.width = fitted.width;
+      resized.height = fitted.height;
+      const rctx = resized.getContext("2d");
+      rctx.imageSmoothingEnabled = true;
+      rctx.imageSmoothingQuality = "high";
+      rctx.drawImage(outCanvas, 0, 0, fitted.width, fitted.height);
+      finalCanvas = resized;
     }
 
+    return { canvas: finalCanvas, backendUsed: label };
+  };
+
+  const upscaleImage = async (
+    file,
+    { maxWidth = 3840, maxHeight = 2160, sharpen = "medium", computeMode = "auto", onProgress }
+  ) => {
+    const started = performance.now();
+    const bitmap = await createImageBitmap(file);
+    const sharpness = SHARPEN_STRENGTH[sharpen] ?? 0.55;
+
+    let outputCanvas = null;
+    let backendUsed = "";
+
+    // Try real ONNX Real-ESRGAN x4v3 AI model in browser (WebGPU -> WASM) first
+    try {
+      const aiRes = await runOnnxImage(bitmap, { maxWidth, maxHeight, computeMode, onProgress });
+      outputCanvas = aiRes.canvas;
+      backendUsed = aiRes.backendUsed;
+    } catch {
+      const { width: dstW, height: dstH } = fitTargetDimensions(bitmap.width, bitmap.height, maxWidth, maxHeight);
+      if (computeMode !== "cpu") {
+        const gpu = createWebGLRenderer(dstW, dstH);
+        if (gpu) {
+          gpu.draw(bitmap, bitmap.width, bitmap.height, sharpness * 1.4, true);
+          outputCanvas = gpu.canvas;
+          backendUsed = "GPU Fallback (WebGL2 Bicubic + Edge Shader)";
+        }
+      }
+      if (!outputCanvas) {
+        const canvas = document.createElement("canvas");
+        canvas.width = dstW;
+        canvas.height = dstH;
+        const ctx = canvas.getContext("2d", { willReadFrequently: true });
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = "high";
+        ctx.drawImage(bitmap, 0, 0, dstW, dstH);
+        cpuUnsharp(ctx, dstW, dstH, sharpness);
+        outputCanvas = canvas;
+        backendUsed = "CPU Fallback (Canvas2D + Unsharp)";
+      }
+    }
+
+    const finalW = outputCanvas.width;
+    const finalH = outputCanvas.height;
     bitmap.close();
+    if (onProgress) onProgress(100);
+
     const blob = await new Promise((resolve, reject) => {
       outputCanvas.toBlob(
         (b) => (b ? resolve(b) : reject(new Error("Failed to encode upscaled PNG."))),
@@ -239,8 +409,8 @@
 
     return {
       blob,
-      width: dstW,
-      height: dstH,
+      width: finalW,
+      height: finalH,
       backendUsed,
       elapsedMs: Math.round(performance.now() - started),
       ext: "png",
@@ -278,12 +448,12 @@
     let gpu = null;
     let cpuCanvas = null;
     let cpuCtx = null;
-    let backendUsed = "CPU (Canvas2D)";
+    let backendUsed = "User CPU (Canvas2D)";
 
     if (computeMode !== "cpu") {
       gpu = createWebGLRenderer(dstW, dstH);
       if (gpu) {
-        backendUsed = "GPU (WebGL2 Shader)";
+        backendUsed = "User GPU (WebGL2 Bicubic + Edge Shader)";
       } else if (computeMode === "gpu") {
         URL.revokeObjectURL(videoUrl);
         throw new Error("WebGL2 GPU is unavailable in this browser.");

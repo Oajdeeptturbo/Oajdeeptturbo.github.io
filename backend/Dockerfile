@@ -12,10 +12,11 @@ RUN apt-get update \
 
 WORKDIR /app
 
-COPY requirements.txt .
+COPY backend/requirements.txt ./requirements.txt
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY main.py .
+COPY backend/main.py ./main.py
+COPY models/realesr-general-x4v3.onnx ./models/realesr-general-x4v3.onnx
 
 RUN useradd --create-home --shell /bin/bash appuser \
     && mkdir -p /tmp/novalaunch_dl \

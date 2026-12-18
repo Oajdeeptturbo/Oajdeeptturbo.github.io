@@ -9,6 +9,8 @@ import asyncio
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+import gc
+import importlib.util
 import ipaddress
 import json
 import logging
@@ -21,7 +23,7 @@ import socket
 import subprocess
 import threading
 import time
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 from urllib.parse import urlparse
 import uuid
 
@@ -91,6 +93,14 @@ MAX_SEARCH_RESULTS = _env_int("MAX_SEARCH_RESULTS", 10, minimum=1)
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
 CONTACT_WEBHOOK_URL = os.getenv("CONTACT_WEBHOOK_URL", "").strip()
+AI_UPSCALE_MODEL_PATH = Path(
+    os.getenv(
+        "AI_UPSCALE_MODEL_PATH",
+        str(Path(__file__).resolve().parent.parent / "models" / "realesr-general-x4v3.onnx"),
+    )
+).resolve()
+_ORT_SESSION_LOCK = threading.Lock()
+_ORT_SESSION: Any = None
 
 QUALITY_HEIGHTS = {
     "720p": 720,
@@ -280,6 +290,136 @@ def _format_speed(speed_bps: Optional[float]) -> str:
 
 def _ffmpeg_available() -> bool:
     return shutil.which("ffmpeg") is not None
+
+
+def _ai_upscaler_available() -> bool:
+    return (
+        AI_UPSCALE_MODEL_PATH.is_file()
+        and importlib.util.find_spec("onnxruntime") is not None
+        and importlib.util.find_spec("PIL") is not None
+        and importlib.util.find_spec("numpy") is not None
+    )
+
+
+def _get_ort_session() -> Any:
+    global _ORT_SESSION
+    if _ORT_SESSION is not None:
+        return _ORT_SESSION
+    with _ORT_SESSION_LOCK:
+        if _ORT_SESSION is not None:
+            return _ORT_SESSION
+        import onnxruntime as ort  # noqa: PLC0415
+
+        opts = ort.SessionOptions()
+        opts.intra_op_num_threads = 1
+        opts.inter_op_num_threads = 1
+        opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+        opts.enable_mem_pattern = False
+        opts.enable_cpu_mem_arena = False
+        _ORT_SESSION = ort.InferenceSession(
+            str(AI_UPSCALE_MODEL_PATH),
+            sess_options=opts,
+            providers=["CPUExecutionProvider"],
+        )
+        return _ORT_SESSION
+
+
+def _ai_upscale_pil_image(
+    src_img: Any,
+    max_w: int,
+    max_h: int,
+    on_progress: Optional[Callable[[float], None]] = None,
+) -> Any:
+    import numpy as np  # noqa: PLC0415
+    from PIL import Image  # noqa: PLC0415
+
+    session = _get_ort_session()
+    input_name = session.get_inputs()[0].name
+    output_name = session.get_outputs()[0].name
+
+    rgb = src_img.convert("RGB")
+    src_w, src_h = rgb.size
+
+    # Cap base input so 4x Real-ESRGAN lands cleanly at or below target 4K/2K dimensions
+    max_in_w = max(64, max_w // 4)
+    max_in_h = max(64, max_h // 4)
+    if src_w > max_in_w or src_h > max_in_h:
+        ratio = min(max_in_w / src_w, max_in_h / src_h)
+        rgb = rgb.resize(
+            (max(2, int(round(src_w * ratio))), max(2, int(round(src_h * ratio)))),
+            Image.Resampling.LANCZOS,
+        )
+        src_w, src_h = rgb.size
+
+    arr = np.asarray(rgb, dtype=np.float32) / 255.0
+    out_w, out_h = src_w * 4, src_h * 4
+    out_arr = np.zeros((out_h, out_w, 3), dtype=np.uint8)
+
+    tile = 160
+    pad = 8
+    tiles_x = (src_w + tile - 1) // tile
+    tiles_y = (src_h + tile - 1) // tile
+    total_tiles = max(1, tiles_x * tiles_y)
+    done = 0
+
+    for ty in range(tiles_y):
+        for tx in range(tiles_x):
+            x0 = tx * tile
+            y0 = ty * tile
+            x1 = min(x0 + tile, src_w)
+            y1 = min(y0 + tile, src_h)
+
+            px0 = max(0, x0 - pad)
+            py0 = max(0, y0 - pad)
+            px1 = min(src_w, x1 + pad)
+            py1 = min(src_h, y1 + pad)
+
+            patch = arr[py0:py1, px0:px1, :]
+            chw = np.transpose(patch, (2, 0, 1))[None, ...]
+            pred = session.run([output_name], {input_name: chw})[0][0]
+            pred_hwc = np.clip(np.transpose(pred, (1, 2, 0)) * 255.0, 0.0, 255.0).astype(np.uint8)
+
+            crop_x0 = (x0 - px0) * 4
+            crop_y0 = (y0 - py0) * 4
+            crop_x1 = crop_x0 + (x1 - x0) * 4
+            crop_y1 = crop_y0 + (y1 - y0) * 4
+
+            out_arr[y0 * 4 : y1 * 4, x0 * 4 : x1 * 4, :] = pred_hwc[crop_y0:crop_y1, crop_x0:crop_x1, :]
+            done += 1
+            if on_progress:
+                on_progress(done / total_tiles)
+
+    result = Image.fromarray(out_arr, mode="RGB")
+    if out_w < max_w and out_h < max_h:
+        ratio = min(max_w / out_w, max_h / out_h)
+        final_w = max(2, int(round((out_w * ratio) / 2) * 2))
+        final_h = max(2, int(round((out_h * ratio) / 2) * 2))
+        result = result.resize((final_w, final_h), Image.Resampling.LANCZOS)
+
+    del arr, out_arr
+    gc.collect()
+    return result
+
+
+def _probe_video_duration(src_path: Path) -> Optional[float]:
+    if shutil.which("ffprobe") is None:
+        return None
+    proc = subprocess.run(
+        [
+            "ffprobe", "-v", "error", "-show_entries", "format=duration",
+            "-of", "default=noprint_wrappers=1:nokey=1", str(src_path),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return None
+    try:
+        return float(proc.stdout.strip())
+    except ValueError:
+        return None
 
 
 def _detect_js_runtimes() -> dict[str, dict[str, str]]:
@@ -693,16 +833,96 @@ def _execute_upscale_job(
         return
 
     try:
-        if not _ffmpeg_available():
-            raise RuntimeError("FFmpeg is not installed on the backend server.")
-
         max_w, max_h = UPSCALE_TARGETS[target_resolution]
-        unsharp_filter = UPSCALE_SHARPEN[sharpen]
         safe_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", src_path.stem).strip("._") or "upscaled"
         out_ext = ".png" if is_image else ".mp4"
         dst_path = job_dir / f"{safe_stem}_{target_resolution}{out_ext}"
+        use_ai = _ai_upscaler_available()
 
-        _update_job(job_id, status="processing", percent=40.0, filename=dst_path.name)
+        if is_image and use_ai:
+            from PIL import Image, ImageEnhance  # noqa: PLC0415
+
+            _update_job(
+                job_id,
+                status="processing",
+                percent=20.0,
+                filename=dst_path.name,
+                method="Real-ESRGAN x4v3 AI (ONNX)",
+            )
+            with Image.open(src_path) as im:
+                upscaled = _ai_upscale_pil_image(
+                    im,
+                    max_w,
+                    max_h,
+                    on_progress=lambda frac: _update_job(job_id, percent=round(20.0 + frac * 70.0, 1)),
+                )
+            sharp_factor = {"low": 1.0, "medium": 1.12, "high": 1.25}.get(sharpen, 1.1)
+            if sharp_factor > 1.0:
+                upscaled = ImageEnhance.Sharpness(upscaled).enhance(sharp_factor)
+            upscaled.save(dst_path, format="PNG", optimize=True)
+            src_path.unlink(missing_ok=True)
+            _mark_completed(job_id, dst_path)
+            return
+
+        if not _ffmpeg_available():
+            raise RuntimeError("FFmpeg is not installed on the backend server.")
+
+        duration = None if is_image else _probe_video_duration(src_path)
+        if not is_image and use_ai and duration is not None and duration <= 6.0:
+            from PIL import Image  # noqa: PLC0415
+
+            frames_in = job_dir / "frames_in"
+            frames_out = job_dir / "frames_out"
+            frames_in.mkdir(exist_ok=True)
+            frames_out.mkdir(exist_ok=True)
+            _update_job(
+                job_id,
+                status="processing",
+                percent=15.0,
+                filename=dst_path.name,
+                method="Real-ESRGAN x4v3 AI (Frame-by-Frame)",
+            )
+            extract = subprocess.run(
+                ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", str(src_path), "-vf", "fps=15", str(frames_in / "f_%05d.png")],
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
+            )
+            frame_files = sorted(frames_in.glob("f_*.png"))
+            if extract.returncode == 0 and 0 < len(frame_files) <= 100:
+                for idx, fp in enumerate(frame_files, start=1):
+                    with Image.open(fp) as im:
+                        out_im = _ai_upscale_pil_image(im, max_w, max_h)
+                        out_im.save(frames_out / fp.name, format="PNG")
+                    _update_job(job_id, percent=round(15.0 + (idx / len(frame_files)) * 75.0, 1))
+                encode = subprocess.run(
+                    [
+                        "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                        "-framerate", "15", "-i", str(frames_out / "f_%05d.png"),
+                        "-i", str(src_path), "-map", "0:v:0", "-map", "1:a?",
+                        "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
+                        "-c:a", "aac", "-b:a", "160k", "-shortest", "-movflags", "+faststart",
+                        str(dst_path),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=180,
+                    check=False,
+                )
+                shutil.rmtree(frames_in, ignore_errors=True)
+                shutil.rmtree(frames_out, ignore_errors=True)
+                if encode.returncode == 0 and dst_path.is_file():
+                    src_path.unlink(missing_ok=True)
+                    _mark_completed(job_id, dst_path)
+                    return
+
+        method_label = "FFmpeg 4K Lanczos"
+        if not is_image and use_ai:
+            method_label = "FFmpeg 4K Lanczos (clip >6s; use Mode 2 on your GPU for full AI video)"
+
+        _update_job(job_id, status="processing", percent=40.0, filename=dst_path.name, method=method_label)
+        unsharp_filter = UPSCALE_SHARPEN[sharpen]
         vf = (
             f"scale={max_w}:{max_h}:force_original_aspect_ratio=decrease:flags=lanczos,"
             f"pad=ceil(iw/2)*2:ceil(ih/2)*2,"
@@ -720,7 +940,7 @@ def _execute_upscale_job(
 
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=240, check=False)
         if proc.returncode != 0 or not dst_path.is_file():
-            err_line = (proc.stderr or "FFmpeg upscaling failed.").strip().splitlines()[-1][:240]
+            err_line = (proc.stderr or "Upscaling failed.").strip().splitlines()[-1][:240]
             raise RuntimeError(err_line)
 
         src_path.unlink(missing_ok=True)
@@ -788,6 +1008,8 @@ def health() -> dict[str, Any]:
         "ffmpeg_available": _ffmpeg_available(),
         "js_runtimes": list(_detect_js_runtimes().keys()),
         "ai_configured": bool(GEMINI_API_KEY),
+        "ai_upscaler_ready": _ai_upscaler_available(),
+        "ai_upscaler_model": "realesr-general-x4v3" if _ai_upscaler_available() else "",
         "active_downloads": active,
         "max_concurrent_downloads": MAX_CONCURRENT_DOWNLOADS,
         "max_filesize_mb": MAX_FILESIZE_MB,
