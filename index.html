@@ -138,13 +138,6 @@ jobs:
               Portable Python (.py)
             </a>
             <a
-              href="./yt_web_bridge.py"
-              download="yt_web_bridge.py"
-              class="btn btn-secondary"
-            >
-              Local Web Bridge (.py)
-            </a>
-            <a
               href="https://github.com/Oajdeeptturbo/Youtube-Video-downloader-free-YtUnlocked"
               class="btn btn-secondary"
               target="_blank"
@@ -389,9 +382,9 @@ jobs:
       <div class="container">
         <div class="section-header">
           <p class="eyebrow">2-Mode Open-Source AI 4K Upscaler</p>
-          <h2>Real-ESRGAN x4v3 AI — Cloud or Your PC GPU/CPU</h2>
+          <h2>Real-ESRGAN x4v3 AI — Cloud or Browser GPU (Zero Install)</h2>
           <p class="section-sub">
-            100% free open-source <strong>Real-ESRGAN General x4v3 (ONNX)</strong>. Run AI upscaling on <strong>Mode 1 (Render Cloud)</strong> or <strong>Mode 2 (Your System GPU/CPU, like Video2X)</strong>.
+            100% free, platform-independent, and zero installation. Choose <strong>Mode 1 (Render Cloud AI)</strong> or <strong>Mode 2 (Your Browser GPU/CPU via WebGPU &amp; WebGL2)</strong>.
           </p>
         </div>
 
@@ -401,7 +394,7 @@ jobs:
               <span class="chip-label">Processing Mode</span>
               <div class="chip-group" id="upscale-mode-chips" role="radiogroup" aria-label="Upscaling Mode">
                 <button type="button" class="chip active" data-upscale-mode="render">Mode 1: Render Cloud AI</button>
-                <button type="button" class="chip" data-upscale-mode="local">Mode 2: User System (Like Video2X)</button>
+                <button type="button" class="chip" data-upscale-mode="local">Mode 2: Browser GPU / CPU (Zero Install)</button>
               </div>
               <p class="engine-sub" id="upscale-mode-desc">
                 Uploads media to Render (max 100 MB) and runs tiled Real-ESRGAN x4v3 AI (images &amp; short clips ≤6s; FFmpeg 4K for longer videos).
@@ -409,18 +402,13 @@ jobs:
             </div>
 
             <div class="form-row" id="upscale-hw-row" hidden>
-              <label for="upscale-compute">User System Hardware</label>
+              <label for="upscale-compute">Browser Hardware Acceleration</label>
               <select id="upscale-compute">
                 <option value="auto" selected>Auto (WebGPU GPU AI first, WASM CPU fallback)</option>
                 <option value="gpu">Force GPU (WebGPU AI / WebGL2 Shader)</option>
                 <option value="cpu">Force CPU (WASM AI / Canvas2D)</option>
               </select>
               <span class="panel-hint" id="upscale-hw-info"></span>
-              <div class="dl-action-row">
-                <a href="./local_ai_upscaler.py" download="local_ai_upscaler.py" class="btn btn-sm btn-secondary">
-                  Download Native Video2X-Style Script (.py)
-                </a>
-              </div>
             </div>
 
             <div class="form-row">

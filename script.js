@@ -956,7 +956,7 @@
     if (upscaleHwRow) upscaleHwRow.hidden = !isLocal;
     if (upscaleModeDesc) {
       upscaleModeDesc.textContent = isLocal
-        ? "Runs Real-ESRGAN x4v3 AI directly on your browser GPU (WebGPU) or CPU (WASM), or download the native PC Video2X-style Python script below."
+        ? "Runs Real-ESRGAN x4v3 AI (WebGPU/WASM) and WebGL2 GPU shaders right inside your browser—nothing to install on any OS."
         : "Uploads media to Render (max 100 MB) and runs tiled Real-ESRGAN x4v3 AI (images & short clips ≤6s; FFmpeg 4K for longer videos).";
     }
   });

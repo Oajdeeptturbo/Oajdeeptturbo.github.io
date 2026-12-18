@@ -4,7 +4,7 @@
   const SHARPEN_STRENGTH = { low: 0.25, medium: 0.55, high: 0.9 };
 
   let ortLoadPromise = null;
-  let ortSessions = {};
+  const ortSessions = {};
 
   const loadOrt = () => {
     if (window.ort) return Promise.resolve(window.ort);
@@ -42,8 +42,8 @@
     });
     const label =
       providerKey === "webgpu"
-        ? "Real-ESRGAN x4v3 AI (User GPU · WebGPU)"
-        : "Real-ESRGAN x4v3 AI (User CPU · WASM)";
+        ? "Real-ESRGAN x4v3 AI (Browser GPU · WebGPU)"
+        : "Real-ESRGAN x4v3 AI (Browser CPU · WASM)";
     ortSessions[providerKey] = { session, label };
     return { ort, session, label };
   };
@@ -243,16 +243,14 @@
     ctx.putImageData(img, 0, 0);
   };
 
-  const runOnnxImage = async (bitmap, { maxWidth, maxHeight, computeMode, onProgress }) => {
-    const { ort, session, label } = await getAiSession(computeMode);
+  const runOnnxFrame = async (source, srcOrigW, srcOrigH, { ort, session, maxWidth, maxHeight, onTileProgress, signal }) => {
     const inputName = session.inputNames[0];
     const outputName = session.outputNames[0];
 
-    // Prepare source dimensions so 4x Real-ESRGAN lands at or under target 4K/2K size
     const maxInW = Math.max(64, Math.floor(maxWidth / 4));
     const maxInH = Math.max(64, Math.floor(maxHeight / 4));
-    let srcW = bitmap.width;
-    let srcH = bitmap.height;
+    let srcW = srcOrigW;
+    let srcH = srcOrigH;
     if (srcW > maxInW || srcH > maxInH) {
       const ratio = Math.min(maxInW / srcW, maxInH / srcH);
       srcW = Math.max(2, Math.round(srcW * ratio));
@@ -263,7 +261,7 @@
     srcCanvas.width = srcW;
     srcCanvas.height = srcH;
     const srcCtx = srcCanvas.getContext("2d", { willReadFrequently: true });
-    srcCtx.drawImage(bitmap, 0, 0, srcW, srcH);
+    srcCtx.drawImage(source, 0, 0, srcW, srcH);
 
     const outW = srcW * 4;
     const outH = srcH * 4;
@@ -281,6 +279,7 @@
 
     for (let ty = 0; ty < tilesY; ty += 1) {
       for (let tx = 0; tx < tilesX; tx += 1) {
+        if (signal?.aborted) throw new Error("Local upscaling cancelled.");
         const x0 = tx * tile;
         const y0 = ty * tile;
         const x1 = Math.min(x0 + tile, srcW);
@@ -333,13 +332,10 @@
         outCtx.drawImage(tmp, cropX, cropY, cropW, cropH, x0 * 4, y0 * 4, cropW, cropH);
 
         done += 1;
-        if (onProgress) {
-          onProgress(Math.round((done / totalTiles) * 95));
-        }
+        if (onTileProgress) onTileProgress(done / totalTiles);
       }
     }
 
-    let finalCanvas = outCanvas;
     if (outW < maxWidth && outH < maxHeight) {
       const fitted = fitTargetDimensions(outW, outH, maxWidth, maxHeight);
       const resized = document.createElement("canvas");
@@ -349,10 +345,9 @@
       rctx.imageSmoothingEnabled = true;
       rctx.imageSmoothingQuality = "high";
       rctx.drawImage(outCanvas, 0, 0, fitted.width, fitted.height);
-      finalCanvas = resized;
+      return resized;
     }
-
-    return { canvas: finalCanvas, backendUsed: label };
+    return outCanvas;
   };
 
   const upscaleImage = async (
@@ -366,11 +361,16 @@
     let outputCanvas = null;
     let backendUsed = "";
 
-    // Try real ONNX Real-ESRGAN x4v3 AI model in browser (WebGPU -> WASM) first
     try {
-      const aiRes = await runOnnxImage(bitmap, { maxWidth, maxHeight, computeMode, onProgress });
-      outputCanvas = aiRes.canvas;
-      backendUsed = aiRes.backendUsed;
+      const { ort, session, label } = await getAiSession(computeMode);
+      outputCanvas = await runOnnxFrame(bitmap, bitmap.width, bitmap.height, {
+        ort,
+        session,
+        maxWidth,
+        maxHeight,
+        onTileProgress: (frac) => onProgress && onProgress(Math.round(frac * 95)),
+      });
+      backendUsed = label;
     } catch {
       const { width: dstW, height: dstH } = fitTargetDimensions(bitmap.width, bitmap.height, maxWidth, maxHeight);
       if (computeMode !== "cpu") {
@@ -378,7 +378,7 @@
         if (gpu) {
           gpu.draw(bitmap, bitmap.width, bitmap.height, sharpness * 1.4, true);
           outputCanvas = gpu.canvas;
-          backendUsed = "GPU Fallback (WebGL2 Bicubic + Edge Shader)";
+          backendUsed = "Browser GPU Shader (WebGL2 Bicubic + Edge)";
         }
       }
       if (!outputCanvas) {
@@ -391,7 +391,7 @@
         ctx.drawImage(bitmap, 0, 0, dstW, dstH);
         cpuUnsharp(ctx, dstW, dstH, sharpness);
         outputCanvas = canvas;
-        backendUsed = "CPU Fallback (Canvas2D + Unsharp)";
+        backendUsed = "Browser CPU (Canvas2D + Unsharp)";
       }
     }
 
@@ -417,6 +417,74 @@
     };
   };
 
+  const upscaleVideoOnnx = async (
+    video,
+    { ort, session, label, maxWidth, maxHeight, onProgress, signal }
+  ) => {
+    const started = performance.now();
+    const fitted = fitTargetDimensions(video.videoWidth || 1280, video.videoHeight || 720, maxWidth, maxHeight);
+    const outCanvas = document.createElement("canvas");
+    outCanvas.width = fitted.width;
+    outCanvas.height = fitted.height;
+    const outCtx = outCanvas.getContext("2d");
+
+    const fps = 12;
+    const duration = Math.max(0.2, video.duration || 1);
+    const totalFrames = Math.max(1, Math.min(180, Math.floor(duration * fps)));
+
+    const stream = outCanvas.captureStream(fps);
+    const mimeType = MediaRecorder.isTypeSupported("video/webm;codecs=vp9")
+      ? "video/webm;codecs=vp9"
+      : "video/webm";
+    const recorder = new MediaRecorder(stream, {
+      mimeType,
+      videoBitsPerSecond: fitted.width >= 3840 ? 16_000_000 : 10_000_000,
+    });
+    const chunks = [];
+    recorder.ondataavailable = (ev) => {
+      if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+    };
+    const donePromise = new Promise((resolve, reject) => {
+      recorder.onstop = () => resolve(new Blob(chunks, { type: mimeType }));
+      recorder.onerror = (ev) => reject(ev.error || new Error("Video encoding failed."));
+    });
+
+    recorder.start(250);
+    for (let i = 0; i < totalFrames; i += 1) {
+      if (signal?.aborted) {
+        if (recorder.state !== "inactive") recorder.stop();
+        throw new Error("Local upscaling cancelled.");
+      }
+      const targetTime = Math.min(duration, i / fps);
+      video.currentTime = targetTime;
+      await new Promise((resolve) => {
+        video.onseeked = resolve;
+      });
+      const aiCanvas = await runOnnxFrame(video, video.videoWidth, video.videoHeight, {
+        ort,
+        session,
+        maxWidth,
+        maxHeight,
+        signal,
+      });
+      outCtx.drawImage(aiCanvas, 0, 0, fitted.width, fitted.height);
+      if (onProgress) {
+        onProgress(Math.min(99, Math.round(((i + 1) / totalFrames) * 100)));
+      }
+    }
+    if (recorder.state !== "inactive") recorder.stop();
+    const blob = await donePromise;
+    if (onProgress) onProgress(100);
+    return {
+      blob,
+      width: fitted.width,
+      height: fitted.height,
+      backendUsed: `${label} (Frame-by-Frame)`,
+      elapsedMs: Math.round(performance.now() - started),
+      ext: "webm",
+    };
+  };
+
   const upscaleVideo = async (
     file,
     { maxWidth = 3840, maxHeight = 2160, sharpen = "medium", computeMode = "auto", onProgress, signal }
@@ -437,110 +505,127 @@
       video.onerror = () => reject(new Error("Could not decode the selected video in this browser."));
     });
 
-    const { width: dstW, height: dstH } = fitTargetDimensions(
-      video.videoWidth || 1280,
-      video.videoHeight || 720,
-      maxWidth,
-      maxHeight
-    );
-    const sharpness = SHARPEN_STRENGTH[sharpen] ?? 0.55;
-
-    let gpu = null;
-    let cpuCanvas = null;
-    let cpuCtx = null;
-    let backendUsed = "User CPU (Canvas2D)";
-
-    if (computeMode !== "cpu") {
-      gpu = createWebGLRenderer(dstW, dstH);
-      if (gpu) {
-        backendUsed = "User GPU (WebGL2 Bicubic + Edge Shader)";
-      } else if (computeMode === "gpu") {
-        URL.revokeObjectURL(videoUrl);
-        throw new Error("WebGL2 GPU is unavailable in this browser.");
-      }
-    }
-
-    if (!gpu) {
-      cpuCanvas = document.createElement("canvas");
-      cpuCanvas.width = dstW;
-      cpuCanvas.height = dstH;
-      cpuCtx = cpuCanvas.getContext("2d");
-      cpuCtx.imageSmoothingEnabled = true;
-      cpuCtx.imageSmoothingQuality = "high";
-    }
-
-    const targetCanvas = gpu ? gpu.canvas : cpuCanvas;
-    const stream = targetCanvas.captureStream(30);
-    const mimeType = MediaRecorder.isTypeSupported("video/webm;codecs=vp9")
-      ? "video/webm;codecs=vp9"
-      : "video/webm";
-    const recorder = new MediaRecorder(stream, {
-      mimeType,
-      videoBitsPerSecond: dstW >= 3840 ? 16_000_000 : 10_000_000,
-    });
-    const chunks = [];
-    recorder.ondataavailable = (ev) => {
-      if (ev.data && ev.data.size > 0) chunks.push(ev.data);
-    };
-
-    const donePromise = new Promise((resolve, reject) => {
-      recorder.onstop = () => resolve(new Blob(chunks, { type: mimeType }));
-      recorder.onerror = (ev) => reject(ev.error || new Error("Video encoding failed."));
-    });
-
-    let rafId = null;
-    const cleanup = () => {
-      if (rafId) cancelAnimationFrame(rafId);
-      if (gpu) gpu.destroy();
-      URL.revokeObjectURL(videoUrl);
-    };
-
-    if (signal) {
-      signal.addEventListener("abort", () => {
-        try {
-          video.pause();
-          if (recorder.state !== "inactive") recorder.stop();
-        } catch {
-          // Ignore abort cleanup errors
-        }
-      });
-    }
-
-    recorder.start(250);
-    await video.play();
-
-    const renderLoop = () => {
-      if (signal?.aborted) return;
-      if (video.ended || video.paused) {
-        if (recorder.state !== "inactive") recorder.stop();
-        return;
-      }
-      if (gpu) {
-        gpu.draw(video, video.videoWidth, video.videoHeight, sharpness * 1.4, true);
-      } else if (cpuCtx) {
-        cpuCtx.drawImage(video, 0, 0, dstW, dstH);
-      }
-      if (onProgress && video.duration > 0) {
-        onProgress(Math.min(99, Math.round((video.currentTime / video.duration) * 100)));
-      }
-      rafId = requestAnimationFrame(renderLoop);
-    };
-
-    rafId = requestAnimationFrame(renderLoop);
     try {
-      const blob = await donePromise;
-      if (signal?.aborted) throw new Error("Local upscaling cancelled.");
-      if (onProgress) onProgress(100);
-      return {
-        blob,
-        width: dstW,
-        height: dstH,
-        backendUsed,
-        elapsedMs: Math.round(performance.now() - started),
-        ext: "webm",
+      // Run real in-browser WebGPU Real-ESRGAN AI for short clips (<= 10s) when WebGPU is present
+      if (computeMode !== "cpu" && navigator.gpu && video.duration > 0 && video.duration <= 10) {
+        try {
+          const { ort, session, label } = await getAiSession("auto");
+          return await upscaleVideoOnnx(video, {
+            ort,
+            session,
+            label,
+            maxWidth,
+            maxHeight,
+            onProgress,
+            signal,
+          });
+        } catch (err) {
+          if (signal?.aborted) throw err;
+          // Fall through smoothly to real-time WebGL2 GPU shader
+        }
+      }
+
+      const { width: dstW, height: dstH } = fitTargetDimensions(
+        video.videoWidth || 1280,
+        video.videoHeight || 720,
+        maxWidth,
+        maxHeight
+      );
+      const sharpness = SHARPEN_STRENGTH[sharpen] ?? 0.55;
+
+      let gpu = null;
+      let cpuCanvas = null;
+      let cpuCtx = null;
+      let backendUsed = "Browser CPU (Canvas2D)";
+
+      if (computeMode !== "cpu") {
+        gpu = createWebGLRenderer(dstW, dstH);
+        if (gpu) {
+          backendUsed = "Browser GPU Shader (WebGL2 Bicubic + Edge)";
+        } else if (computeMode === "gpu") {
+          throw new Error("WebGL2 GPU is unavailable in this browser.");
+        }
+      }
+
+      if (!gpu) {
+        cpuCanvas = document.createElement("canvas");
+        cpuCanvas.width = dstW;
+        cpuCanvas.height = dstH;
+        cpuCtx = cpuCanvas.getContext("2d");
+        cpuCtx.imageSmoothingEnabled = true;
+        cpuCtx.imageSmoothingQuality = "high";
+      }
+
+      const targetCanvas = gpu ? gpu.canvas : cpuCanvas;
+      const stream = targetCanvas.captureStream(30);
+      const mimeType = MediaRecorder.isTypeSupported("video/webm;codecs=vp9")
+        ? "video/webm;codecs=vp9"
+        : "video/webm";
+      const recorder = new MediaRecorder(stream, {
+        mimeType,
+        videoBitsPerSecond: dstW >= 3840 ? 16_000_000 : 10_000_000,
+      });
+      const chunks = [];
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) chunks.push(ev.data);
       };
+
+      const donePromise = new Promise((resolve, reject) => {
+        recorder.onstop = () => resolve(new Blob(chunks, { type: mimeType }));
+        recorder.onerror = (ev) => reject(ev.error || new Error("Video encoding failed."));
+      });
+
+      let rafId = null;
+      if (signal) {
+        signal.addEventListener("abort", () => {
+          try {
+            video.pause();
+            if (recorder.state !== "inactive") recorder.stop();
+          } catch {
+            // Ignore abort cleanup errors
+          }
+        });
+      }
+
+      recorder.start(250);
+      await video.play();
+
+      const renderLoop = () => {
+        if (signal?.aborted) return;
+        if (video.ended || video.paused) {
+          if (recorder.state !== "inactive") recorder.stop();
+          return;
+        }
+        if (gpu) {
+          gpu.draw(video, video.videoWidth, video.videoHeight, sharpness * 1.4, true);
+        } else if (cpuCtx) {
+          cpuCtx.drawImage(video, 0, 0, dstW, dstH);
+        }
+        if (onProgress && video.duration > 0) {
+          onProgress(Math.min(99, Math.round((video.currentTime / video.duration) * 100)));
+        }
+        rafId = requestAnimationFrame(renderLoop);
+      };
+
+      rafId = requestAnimationFrame(renderLoop);
+      try {
+        const blob = await donePromise;
+        if (signal?.aborted) throw new Error("Local upscaling cancelled.");
+        if (onProgress) onProgress(100);
+        return {
+          blob,
+          width: dstW,
+          height: dstH,
+          backendUsed,
+          elapsedMs: Math.round(performance.now() - started),
+          ext: "webm",
+        };
+      } finally {
+        if (rafId) cancelAnimationFrame(rafId);
+        if (gpu) gpu.destroy();
+      }
     } finally {
-      cleanup();
+      URL.revokeObjectURL(videoUrl);
     }
   };
 
