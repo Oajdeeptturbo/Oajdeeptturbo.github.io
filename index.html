@@ -22,6 +22,7 @@
       </a>
 
       <nav class="nav-links" id="nav-links" aria-label="Primary navigation">
+        <a href="https://github.com/Oajdeeptturbo/FrameForge" target="_blank" rel="noopener noreferrer">FrameForge</a>
         <a href="#downloader">YouTube Search</a>
         <a href="#media-studio">FFmpeg Studio</a>
         <a href="#upscaler">4K Upscaler</a>
@@ -51,7 +52,8 @@
             Zero build tools, zero lock-in, and fast static hosting. Customize the copy, push to GitHub, and go live globally with HTTPS included.
           </p>
           <div class="hero-actions">
-            <a href="#downloader" class="btn btn-primary">YouTube Video Downloader</a>
+            <a href="https://github.com/Oajdeeptturbo/FrameForge/releases/download/v1.0.0-beta/FrameForge.exe" class="btn btn-primary" target="_blank" rel="noopener noreferrer">Download FrameForge (.exe)</a>
+            <a href="#downloader" class="btn btn-secondary">YouTube Video Downloader</a>
             <a href="#features" class="btn btn-secondary">Explore Features</a>
           </div>
           <div class="live-url-bar" aria-label="GitHub Pages live URL">
@@ -71,31 +73,59 @@
           </ul>
         </div>
 
-        <div class="hero-card" aria-label="Interactive deployment preview">
+        <div class="hero-card ff-hero-card" aria-label="Featured Release: FrameForge Desktop App">
           <div class="window-bar">
             <span class="dot red"></span>
             <span class="dot yellow"></span>
             <span class="dot green"></span>
-            <span class="window-title">deploy-preview.yml</span>
+            <span class="window-title">FrameForge v1.0.0-beta</span>
           </div>
           <div class="card-body">
             <div class="status-pill">
               <span class="pulse" aria-hidden="true"></span>
-              Live on GitHub Pages
+              New Desktop Release · Windows 10/11
             </div>
-            <pre class="code-preview"><code>name: Deploy to GitHub Pages
-on:
-  push:
-    branches: ["main"]
-jobs:
-  deploy:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/deploy-pages@v4</code></pre>
+            <h2 class="ff-card-title">FrameForge — FFmpeg Studio</h2>
+            <p class="ff-card-sub">
+              Fast, zero-bloat desktop suite for everyday creators. Hardware-first GPU encoding, true 10-bit HDR10 preservation, color grading, upscaling, and auto-FFmpeg setup.
+            </p>
+            <div class="ff-tag-grid">
+              <span>NVENC / QSV / AMF</span>
+              <span>10-bit HDR10</span>
+              <span>Lossless Trim</span>
+              <span>4K CAS Upscale</span>
+              <span>Color &amp; Scopes</span>
+              <span>Multi-Track Timeline</span>
+            </div>
+            <div class="ff-card-actions">
+              <a
+                href="https://github.com/Oajdeeptturbo/FrameForge/releases/download/v1.0.0-beta/FrameForge.exe"
+                class="btn btn-primary btn-sm"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                Download FrameForge.exe (22.2 MB)
+              </a>
+              <a
+                href="https://github.com/Oajdeeptturbo/FrameForge/releases/tag/v1.0.0-beta"
+                class="btn btn-secondary btn-sm"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                Release Notes
+              </a>
+              <a
+                href="https://github.com/Oajdeeptturbo/FrameForge"
+                class="btn btn-secondary btn-sm"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                GitHub
+              </a>
+            </div>
             <div class="preview-footer">
-              <span>HTTPS enabled</span>
-              <span>Custom domain ready</span>
+              <span>100% local &amp; free</span>
+              <span>By Oajdeept || SingedBeet</span>
             </div>
           </div>
         </div>
