@@ -154,6 +154,10 @@
 
   const state = {
     engineOnline: false,
+    extensionOnline: false,
+    extensionVersion: "",
+    extensionActiveJob: false,
+    lastExtDoneId: null,
     aiConfigured: false,
     maxUploadMb: 100,
     streamMode: "Video + Audio",
@@ -375,7 +379,104 @@
     }
   };
 
+  const extPending = new Map();
+  let extReqSeq = 1;
+
+  const extCall = (payload, timeoutMs = 15000) =>
+    new Promise((resolve, reject) => {
+      const requestId = `ext_${Date.now()}_${extReqSeq++}`;
+      const timer = setTimeout(() => {
+        extPending.delete(requestId);
+        reject(new Error("Extension timeout"));
+      }, timeoutMs);
+      extPending.set(requestId, { resolve, reject, timer });
+      window.postMessage(
+        { source: "yt-unlocked-site", requestId, ...payload },
+        window.location.origin
+      );
+    });
+
+  const applyExtensionState = (st, isHello = false) => {
+    if (!st) return;
+    if (st.lastCompleted && isHello && state.lastExtDoneId == null) {
+      state.lastExtDoneId = st.lastCompleted.downloadId;
+    }
+    if (!state.extensionActiveJob) return;
+
+    const pct = Math.max(0, Math.min(100, Math.round((st.progressFraction || 0) * 100)));
+    if (progressFill) progressFill.style.width = `${pct}%`;
+    if (progressPct) progressPct.textContent = `${pct}%`;
+    if (progressStatus) progressStatus.textContent = st.detailText || st.statusText || "Processing...";
+    if (progressMeta) progressMeta.textContent = st.metricsText || "Browser Network + FFmpeg WASM";
+    if (progressFile) progressFile.textContent = st.currentTitle || "";
+
+    if (!st.isDownloading && st.lastCompleted && st.lastCompleted.downloadId !== state.lastExtDoneId) {
+      state.lastExtDoneId = st.lastCompleted.downloadId;
+      state.extensionActiveJob = false;
+      if (downloadBtn) downloadBtn.disabled = false;
+      if (cancelBtn) cancelBtn.hidden = true;
+      setSearchMessage(`Saved '${st.lastCompleted.filename}' to your browser Downloads folder!`, "success");
+    } else if (!st.isDownloading && String(st.statusText || "").startsWith("Error:")) {
+      state.extensionActiveJob = false;
+      if (downloadBtn) downloadBtn.disabled = false;
+      if (cancelBtn) cancelBtn.hidden = true;
+      setSearchMessage(st.detailText || st.statusText, "error");
+    } else if (!st.isDownloading && st.statusText === "Cancelled.") {
+      state.extensionActiveJob = false;
+      if (downloadBtn) downloadBtn.disabled = false;
+      if (cancelBtn) cancelBtn.hidden = true;
+      setSearchMessage("Download cancelled.", "error");
+    }
+  };
+
+  const setExtensionConnected = (version, st = null) => {
+    state.extensionOnline = true;
+    state.extensionVersion = version || "1.0.0";
+    if (engineDot) engineDot.className = "engine-dot online";
+    if (engineTitle) engineTitle.textContent = "YT Unlocked Extension Connected (Your Net & CPU)";
+    if (engineSub) {
+      engineSub.textContent = `Running directly via Browser Extension v${state.extensionVersion} + FFmpeg WASM · Zero Render server needed`;
+    }
+    if (st) applyExtensionState(st, true);
+  };
+
+  window.addEventListener("message", (event) => {
+    if (event.source !== window) return;
+    const data = event.data;
+    if (!data || data.source !== "yt-unlocked-extension") return;
+
+    if (data.requestId && extPending.has(data.requestId)) {
+      const pending = extPending.get(data.requestId);
+      clearTimeout(pending.timer);
+      extPending.delete(data.requestId);
+      pending.resolve(data);
+      return;
+    }
+
+    if (data.event?.type === "YTU_EXT_HELLO") {
+      setExtensionConnected(data.event.version);
+    } else if (data.event?.type === "YTU_STATE") {
+      applyExtensionState(data.event.state, false);
+    }
+  });
+
+  const pingExtension = async () => {
+    try {
+      const res = await extCall({ action: "PING" }, 600);
+      if (res?.ok) {
+        setExtensionConnected(res.version, res.state);
+        return true;
+      }
+    } catch {
+      // Extension not installed; fall back cleanly to Render
+    }
+    return false;
+  };
+
   const checkEngine = async (saveIfManual = false) => {
+    if (!saveIfManual && (await pingExtension())) {
+      return;
+    }
     const base = getEngineUrl();
     if (!base) {
       state.engineOnline = false;
@@ -453,6 +554,36 @@
     }
 
     updateCliCommand();
+
+    if (state.extensionOnline || (await pingExtension())) {
+      if (searchBtn) searchBtn.disabled = true;
+      setSearchMessage("Searching YouTube via YT Unlocked Extension (your connection)...");
+      try {
+        const extRes = await extCall({ message: { type: "SEARCH_YOUTUBE", query, maxResults: 12 } }, 20000);
+        if (!extRes?.ok) throw new Error(extRes?.error || "Extension search failed");
+        state.results = (extRes.items || []).map((it) => ({
+          video_id: it.videoId,
+          title: it.title,
+          url: it.url,
+          channel: it.channel,
+          duration_text: it.durationText,
+          view_count_text: it.viewsText,
+          thumbnail_url: it.thumbnailUrl,
+        }));
+        renderResults(state.results);
+        if (state.results.length > 0) {
+          selectVideo(state.results[0]);
+          setSearchMessage(`Found ${state.results.length} videos using your browser connection.`, "success");
+        } else {
+          setSearchMessage("No results found.", "error");
+        }
+      } catch (err) {
+        setSearchMessage(`Search failed: ${err.message}`, "error");
+      } finally {
+        if (searchBtn) searchBtn.disabled = false;
+      }
+      return;
+    }
 
     if (!state.engineOnline) {
       await checkEngine();
@@ -570,6 +701,52 @@
       }
     }
 
+    if (state.extensionOnline || (await pingExtension())) {
+      stopPolling();
+      if (saveLink) saveLink.hidden = true;
+      if (progressWrap) progressWrap.hidden = false;
+      if (cancelBtn) cancelBtn.hidden = false;
+      if (downloadBtn) downloadBtn.disabled = true;
+      if (progressFill) progressFill.style.width = "2%";
+      if (progressPct) progressPct.textContent = "2%";
+      if (progressStatus) progressStatus.textContent = "Fetching YouTube streams via Browser Extension...";
+      if (progressMeta) progressMeta.textContent = "Your Network + FFmpeg WASM";
+
+      const modeMap = {
+        "Video + Audio": "video_audio",
+        "Video Only": "video_only",
+        "Audio Only": "audio_only",
+      };
+      const startSec = trimStart ? parseTimestampSec(trimStart) : null;
+      const endSec = trimEnd ? parseTimestampSec(trimEnd) : null;
+      state.extensionActiveJob = true;
+
+      try {
+        const res = await extCall({
+          message: {
+            type: "START_DOWNLOAD",
+            payload: {
+              videoId: state.selected?.video_id || extractYoutubeId(targetUrl),
+              url: targetUrl,
+              title: state.selected?.title || "YouTube Video",
+              mode: modeMap[state.streamMode] || "video_audio",
+              quality: state.quality,
+              trimEnabled: Boolean(trimStart || trimEnd),
+              trimStartSec: startSec ?? 0,
+              trimEndSec: endSec ?? 0,
+            },
+          },
+        });
+        if (!res?.ok) throw new Error(res?.error || "Could not start extension download");
+      } catch (err) {
+        state.extensionActiveJob = false;
+        if (downloadBtn) downloadBtn.disabled = false;
+        if (cancelBtn) cancelBtn.hidden = true;
+        setSearchMessage(`Download failed: ${err.message}`, "error");
+      }
+      return;
+    }
+
     if (!state.engineOnline) {
       await checkEngine();
     }
@@ -653,6 +830,11 @@
   });
 
   cancelBtn?.addEventListener("click", async () => {
+    if (state.extensionActiveJob) {
+      extCall({ message: { type: "CANCEL_DOWNLOAD" } }, 3000).catch(() => {});
+      if (progressStatus) progressStatus.textContent = "Cancelling...";
+      return;
+    }
     if (!state.activeJobId) return;
     try {
       await fetch(`${getEngineUrl()}/api/cancel/${state.activeJobId}`, { method: "POST" });
