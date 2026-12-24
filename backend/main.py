@@ -929,6 +929,7 @@ app = FastAPI(title="NovaLaunch Cloud Backend", version="2.0.0", lifespan=lifesp
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
+    allow_origin_regex=r"^(chrome|moz|edge)-extension://.*$",
     allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["Content-Type"],
     max_age=3600,
