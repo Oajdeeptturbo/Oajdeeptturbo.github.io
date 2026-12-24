@@ -29,7 +29,7 @@ import uuid
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, Response, StreamingResponse
 import httpx
 from pydantic import BaseModel, Field
 import yt_dlp
@@ -1251,6 +1251,77 @@ def cancel_job(job_id: str) -> dict[str, bool]:
             raise HTTPException(status_code=404, detail="Job not found.")
         _JOBS[job_id]["cancelled"] = True
     return {"cancelled": True}
+
+
+_ALLOWED_RELEASE_ASSETS = {
+    "YT-Unlocked-Setup.exe": "https://github.com/Oajdeeptturbo/Youtube-Video-downloader-free-YtUnlocked/releases/download/v1.0.4-beta/YT-Unlocked-Setup.exe",
+    "YT.Unlocked.exe": "https://github.com/Oajdeeptturbo/Youtube-Video-downloader-free-YtUnlocked/releases/download/v1.0.4-beta/YT.Unlocked.exe",
+}
+
+
+@app.api_route("/downloads/{filename}", methods=["GET", "HEAD"])
+async def proxy_release_asset(filename: str, request: Request) -> Response:
+    upstream_url = _ALLOWED_RELEASE_ASSETS.get(filename)
+    if not upstream_url:
+        raise HTTPException(status_code=404, detail="Release asset not found.")
+
+    fwd_headers: dict[str, str] = {"User-Agent": "YT-Unlocked-Mirror/1.0"}
+    range_hdr = request.headers.get("range")
+    if range_hdr:
+        fwd_headers["Range"] = range_hdr
+
+    if request.method == "HEAD":
+        async with httpx.AsyncClient(follow_redirects=True, timeout=30.0) as client:
+            head_resp = await client.head(upstream_url, headers=fwd_headers)
+        if head_resp.status_code >= 400:
+            raise HTTPException(status_code=502, detail=f"Upstream returned HTTP {head_resp.status_code}")
+        out_headers = {
+            "Accept-Ranges": "bytes",
+            "Content-Disposition": f'attachment; filename="{filename}"',
+        }
+        if head_resp.headers.get("content-length"):
+            out_headers["Content-Length"] = head_resp.headers["content-length"]
+        if head_resp.headers.get("etag"):
+            out_headers["ETag"] = head_resp.headers["etag"]
+        if head_resp.headers.get("last-modified"):
+            out_headers["Last-Modified"] = head_resp.headers["last-modified"]
+        return Response(
+            status_code=head_resp.status_code,
+            media_type="application/vnd.microsoft.portable-executable",
+            headers=out_headers,
+        )
+
+    client = httpx.AsyncClient(follow_redirects=True, timeout=httpx.Timeout(30.0, read=120.0))
+    stream_cm = client.stream("GET", upstream_url, headers=fwd_headers)
+    upstream_resp = await stream_cm.__aenter__()
+    if upstream_resp.status_code >= 400:
+        await stream_cm.__aexit__(None, None, None)
+        await client.aclose()
+        raise HTTPException(status_code=502, detail=f"Upstream returned HTTP {upstream_resp.status_code}")
+
+    out_headers = {
+        "Accept-Ranges": "bytes",
+        "Content-Disposition": f'attachment; filename="{filename}"',
+    }
+    for h_key in ("content-length", "content-range", "etag", "last-modified"):
+        val = upstream_resp.headers.get(h_key)
+        if val:
+            out_headers[h_key.title()] = val
+
+    async def _stream_chunks():
+        try:
+            async for chunk in upstream_resp.aiter_bytes(65536):
+                yield chunk
+        finally:
+            await stream_cm.__aexit__(None, None, None)
+            await client.aclose()
+
+    return StreamingResponse(
+        _stream_chunks(),
+        status_code=upstream_resp.status_code,
+        media_type="application/vnd.microsoft.portable-executable",
+        headers=out_headers,
+    )
 
 
 @app.get("/api/file/{job_id}")
